@@ -913,7 +913,7 @@ fn update_overworld_movement_and_events(
         for wnpc in WORLD_NPCS.iter() {
             if game.player_pos.distance(wnpc.pos) < 70.0 {
                 let npc = &NPCS[wnpc.core_npc_idx];
-                if npc.heals_party {
+                if npc.heals {
                     for k in &mut game.party {
                         k.heal_full();
                     }
@@ -1395,17 +1395,12 @@ fn handle_battle_buttons(
     let lead_idx = game.lead_idx.min(game.party.len().saturating_sub(1));
     let mut lead = game.party[lead_idx].clone();
 
+    let (mut hit_e, mut hit_p, mut do_swirl) = (false, false, false);
     if let Some(battle) = &mut game.battle {
         let (hit_enemy, hit_player, bound_ok) = battle.execute_turn(&mut lead, &mut wicks, action);
-        if hit_enemy {
-            game.enemy_flash = 1.0;
-        }
-        if hit_player {
-            game.player_flash = 1.0;
-        }
-        if bound_ok || matches!(action, BattleAction::Bind) {
-            game.bind_swirl = 1.0;
-        }
+        hit_e = hit_enemy;
+        hit_p = hit_player;
+        do_swirl = bound_ok || matches!(action, BattleAction::Bind);
 
         if let Ok(mut t) = p_hud_q.get_single_mut() {
             **t = format!(
@@ -1439,6 +1434,15 @@ fn handle_battle_buttons(
         }
     }
 
+    if hit_e {
+        game.enemy_flash = 1.0;
+    }
+    if hit_p {
+        game.player_flash = 1.0;
+    }
+    if do_swirl {
+        game.bind_swirl = 1.0;
+    }
     game.party[lead_idx] = lead;
     game.wicks = wicks;
 }
