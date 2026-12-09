@@ -221,22 +221,51 @@ pub enum BattleButtonKind {
 #[derive(Component)]
 pub struct BattleButtonLabel(pub BattleButtonKind);
 
-fn load_embedded_png(images: &mut Assets<Image>, bytes: &[u8], linear: bool) -> Handle<Image> {
-    let sampler = if linear {
-        ImageSampler::linear()
-    } else {
-        ImageSampler::nearest()
-    };
+fn load_embedded_png(images: &mut Assets<Image>, bytes: &[u8]) -> Handle<Image> {
     let img = Image::from_buffer(
         bytes,
         ImageType::Extension("png"),
         CompressedImageFormats::NONE,
         true,
-        sampler,
+        ImageSampler::nearest(),
         RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
     )
     .expect("embedded studio PNG must decode");
     images.add(img)
+}
+
+impl FromWorld for StudioAssets {
+    fn from_world(world: &mut World) -> Self {
+        let mut images = world.resource_mut::<Assets<Image>>();
+        Self {
+            map_albedo: load_embedded_png(&mut images, include_bytes!("../../../assets/oakhaven_map.png")),
+            map_normal: load_embedded_png(&mut images, include_bytes!("../../../assets/oakhaven_map_normal.png")),
+            map_emissive: load_embedded_png(&mut images, include_bytes!("../../../assets/oakhaven_map_emissive.png")),
+            arena_albedo: load_embedded_png(&mut images, include_bytes!("../../../assets/battle_arena.png")),
+            arena_normal: load_embedded_png(&mut images, include_bytes!("../../../assets/battle_arena_normal.png")),
+            arena_emissive: load_embedded_png(&mut images, include_bytes!("../../../assets/battle_arena_emissive.png")),
+            chars_albedo: load_embedded_png(&mut images, include_bytes!("../../../assets/characters_sheet.png")),
+            chars_normal: load_embedded_png(&mut images, include_bytes!("../../../assets/characters_sheet_normal.png")),
+            chars_emissive: load_embedded_png(&mut images, include_bytes!("../../../assets/characters_sheet_emissive.png")),
+            kindreds_albedo: load_embedded_png(&mut images, include_bytes!("../../../assets/kindreds_sheet.png")),
+            kindreds_normal: load_embedded_png(&mut images, include_bytes!("../../../assets/kindreds_sheet_normal.png")),
+            kindreds_emissive: load_embedded_png(&mut images, include_bytes!("../../../assets/kindreds_sheet_emissive.png")),
+            portraits: [
+                load_embedded_png(&mut images, include_bytes!("../../../assets/portrait_0.png")),
+                load_embedded_png(&mut images, include_bytes!("../../../assets/portrait_1.png")),
+                load_embedded_png(&mut images, include_bytes!("../../../assets/portrait_2.png")),
+                load_embedded_png(&mut images, include_bytes!("../../../assets/portrait_3.png")),
+                load_embedded_png(&mut images, include_bytes!("../../../assets/portrait_4.png")),
+                load_embedded_png(&mut images, include_bytes!("../../../assets/portrait_5.png")),
+            ],
+            btn_up: load_embedded_png(&mut images, include_bytes!("../../../assets/btn_up.png")),
+            btn_down: load_embedded_png(&mut images, include_bytes!("../../../assets/btn_down.png")),
+            btn_left: load_embedded_png(&mut images, include_bytes!("../../../assets/btn_left.png")),
+            btn_right: load_embedded_png(&mut images, include_bytes!("../../../assets/btn_right.png")),
+            btn_lantern: load_embedded_png(&mut images, include_bytes!("../../../assets/btn_lantern.png")),
+            btn_action: load_embedded_png(&mut images, include_bytes!("../../../assets/btn_action.png")),
+        }
+    }
 }
 
 fn char_uv_rect(char_id: usize) -> Vec4 {
@@ -278,9 +307,10 @@ pub struct LanternGamePlugin;
 impl Plugin for LanternGamePlugin {
     fn build(&self, app: &mut App) {
         app.init_state::<GameScreen>()
+            .init_resource::<StudioAssets>()
             .init_resource::<GameData>()
             .init_resource::<TouchInputState>()
-            .add_systems(PreStartup, setup_world_and_assets)
+            .add_systems(Startup, setup_world_and_assets)
             .add_systems(OnEnter(GameScreen::Title), spawn_title_ui)
             .add_systems(OnExit(GameScreen::Title), despawn_entities::<TitleUiRoot>)
             .add_systems(Update, handle_title_buttons.run_if(in_state(GameScreen::Title)))
@@ -318,38 +348,10 @@ fn despawn_entities<T: Component>(mut commands: Commands, q: Query<Entity, With<
 
 fn setup_world_and_assets(
     mut commands: Commands,
-    mut images: ResMut<Assets<Image>>,
+    assets: Res<StudioAssets>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<LanternWorldMaterial>>,
 ) {
-    let assets = StudioAssets {
-        map_albedo: load_embedded_png(&mut images, include_bytes!("../../../assets/oakhaven_map.png"), true),
-        map_normal: load_embedded_png(&mut images, include_bytes!("../../../assets/oakhaven_map_normal.png"), true),
-        map_emissive: load_embedded_png(&mut images, include_bytes!("../../../assets/oakhaven_map_emissive.png"), true),
-        arena_albedo: load_embedded_png(&mut images, include_bytes!("../../../assets/battle_arena.png"), true),
-        arena_normal: load_embedded_png(&mut images, include_bytes!("../../../assets/battle_arena_normal.png"), true),
-        arena_emissive: load_embedded_png(&mut images, include_bytes!("../../../assets/battle_arena_emissive.png"), true),
-        chars_albedo: load_embedded_png(&mut images, include_bytes!("../../../assets/characters_sheet.png"), true),
-        chars_normal: load_embedded_png(&mut images, include_bytes!("../../../assets/characters_sheet_normal.png"), true),
-        chars_emissive: load_embedded_png(&mut images, include_bytes!("../../../assets/characters_sheet_emissive.png"), true),
-        kindreds_albedo: load_embedded_png(&mut images, include_bytes!("../../../assets/kindreds_sheet.png"), true),
-        kindreds_normal: load_embedded_png(&mut images, include_bytes!("../../../assets/kindreds_sheet_normal.png"), true),
-        kindreds_emissive: load_embedded_png(&mut images, include_bytes!("../../../assets/kindreds_sheet_emissive.png"), true),
-        portraits: [
-            load_embedded_png(&mut images, include_bytes!("../../../assets/portrait_0.png"), true),
-            load_embedded_png(&mut images, include_bytes!("../../../assets/portrait_1.png"), true),
-            load_embedded_png(&mut images, include_bytes!("../../../assets/portrait_2.png"), true),
-            load_embedded_png(&mut images, include_bytes!("../../../assets/portrait_3.png"), true),
-            load_embedded_png(&mut images, include_bytes!("../../../assets/portrait_4.png"), true),
-            load_embedded_png(&mut images, include_bytes!("../../../assets/portrait_5.png"), true),
-        ],
-        btn_up: load_embedded_png(&mut images, include_bytes!("../../../assets/btn_up.png"), true),
-        btn_down: load_embedded_png(&mut images, include_bytes!("../../../assets/btn_down.png"), true),
-        btn_left: load_embedded_png(&mut images, include_bytes!("../../../assets/btn_left.png"), true),
-        btn_right: load_embedded_png(&mut images, include_bytes!("../../../assets/btn_right.png"), true),
-        btn_lantern: load_embedded_png(&mut images, include_bytes!("../../../assets/btn_lantern.png"), true),
-        btn_action: load_embedded_png(&mut images, include_bytes!("../../../assets/btn_action.png"), true),
-    };
 
     let mut proj = OrthographicProjection::default_2d();
     proj.scaling_mode = ScalingMode::FixedVertical {
@@ -464,7 +466,6 @@ fn setup_world_and_assets(
         ));
     }
 
-    commands.insert_resource(assets);
 }
 
 fn spawn_title_ui(mut commands: Commands, assets: Res<StudioAssets>) {
@@ -1475,6 +1476,50 @@ fn animate_battle_sprites(
         if let Some(mat) = materials.get_mut(&mat_h.0) {
             mat.params.flags_fx.z = game.enemy_flash;
             mat.params.flags_fx.w = game.bind_swirl;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_embedded_studio_pngs_decode_cleanly() {
+        let mut world = World::new();
+        world.insert_resource(Assets::<Image>::default());
+        let studio = StudioAssets::from_world(&mut world);
+        let images = world.resource::<Assets<Image>>();
+        let handles = [
+            &studio.map_albedo,
+            &studio.map_normal,
+            &studio.map_emissive,
+            &studio.arena_albedo,
+            &studio.arena_normal,
+            &studio.arena_emissive,
+            &studio.chars_albedo,
+            &studio.chars_normal,
+            &studio.chars_emissive,
+            &studio.kindreds_albedo,
+            &studio.kindreds_normal,
+            &studio.kindreds_emissive,
+            &studio.portraits[0],
+            &studio.portraits[1],
+            &studio.portraits[2],
+            &studio.portraits[3],
+            &studio.portraits[4],
+            &studio.portraits[5],
+            &studio.btn_up,
+            &studio.btn_down,
+            &studio.btn_left,
+            &studio.btn_right,
+            &studio.btn_lantern,
+            &studio.btn_action,
+        ];
+        for (idx, h) in handles.iter().enumerate() {
+            let img = images.get(*h).expect("decoded image handle must exist");
+            assert!(img.width() > 0 && img.height() > 0, "image {idx} has zero dimensions");
+            assert!(!img.data.is_empty(), "image {idx} has empty pixel buffer");
         }
     }
 }
