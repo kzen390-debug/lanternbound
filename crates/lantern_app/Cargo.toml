@@ -1,0 +1,30 @@
+[package]
+name = "lantern_app"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "lantern_app"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "lanternbound"
+path = "src/main.rs"
+
+[dependencies]
+lantern_core = { path = "../lantern_core" }
+bevy = { version = "0.15.3", default-features = false, features = [
+    "android-native-activity",
+    "bevy_asset",
+    "bevy_winit",
+    "bevy_render",
+    "bevy_core_pipeline",
+    "bevy_sprite",
+    "bevy_text",
+    "bevy_ui",
+    "bevy_state",
+    "png",
+    "tonemapping_luts",
+    "default_font",
+    "multi_threaded",
+] }

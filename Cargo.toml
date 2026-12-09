@@ -1,0 +1,12 @@
+[workspace]
+members = [
+    "crates/lantern_core",
+    "crates/lantern_app",
+]
+resolver = "2"
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
