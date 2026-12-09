@@ -1,5 +1,5 @@
 plugins {
-    id("com.android.application") version "8.7.2"
+    id("com.android.application")
 }
 
 android {
@@ -20,21 +20,18 @@ android {
 
     signingConfigs {
         create("release") {
-            storeFile = file("../keystore/lanternbound-release.jks")
-            storePassword = System.getenv("LANTERN_STORE_PASS") ?: "lanternbound_kestrel_2026"
-            keyAlias = "lanternbound"
-            keyPassword = System.getenv("LANTERN_KEY_PASS") ?: "lanternbound_kestrel_2026"
+            val ksPath = System.getenv("LANTERN_KEYSTORE_PATH") ?: "../keystore/lanternbound-release.jks"
+            storeFile = file(ksPath)
+            storePassword = System.getenv("LANTERN_KEYSTORE_PASSWORD") ?: "lanternbound_kestrel_2026"
+            keyAlias = System.getenv("LANTERN_KEY_ALIAS") ?: "lanternbound"
+            keyPassword = System.getenv("LANTERN_KEY_PASSWORD") ?: "lanternbound_kestrel_2026"
         }
     }
 
     buildTypes {
-        getByName("release") {
+        release {
             isMinifyEnabled = false
-            isShrinkResources = false
             signingConfig = signingConfigs.getByName("release")
-        }
-        getByName("debug") {
-            isDebuggable = true
         }
     }
 
@@ -43,7 +40,4 @@ android {
             useLegacyPackaging = true
         }
     }
-}
-
-dependencies {
 }
