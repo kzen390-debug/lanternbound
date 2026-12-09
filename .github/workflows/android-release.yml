@@ -16,11 +16,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Fetch & Verify Studio Pixel-Art + SVG Asset Pack
+      - name: Fetch & Verify Modular Animated Studio Asset Pack (v4)
         run: |
-          curl -fsSL "https://drive.usercontent.google.com/download?id=1l-Jqe0qX6xOaIGkZRV64QszKmhDHEtqm&export=download&confirm=t" -o lanternbound_studio_assets_v3.tar.gz
-          echo "7ae2b6f1009efcc2c944e5123fc00c008d82102c6a68066e680d507811d60fe6  lanternbound_studio_assets_v3.tar.gz" | sha256sum -c -
-          tar -xzf lanternbound_studio_assets_v3.tar.gz
+          curl -fsSL "https://drive.usercontent.google.com/download?id=1g_os7trIodoT0scntYAxXv0zimVyMuei&export=download&confirm=t" -o lanternbound_studio_assets_v4.tar.gz
+          echo "4db11e11696f73d9ba8338cb76f69b3424e54804936810a79f0c02aa49cc06b4  lanternbound_studio_assets_v4.tar.gz" | sha256sum -c -
+          tar -xzf lanternbound_studio_assets_v4.tar.gz
           mkdir -p android/app/src/main/res/mipmap-xxxhdpi
           cp assets/launcher_icon.png android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
           ls -lh assets/ assets/svg/ android/app/src/main/res/mipmap-xxxhdpi/
@@ -33,7 +33,7 @@ jobs:
       - name: Rust Cargo Cache
         uses: Swatinem/rust-cache@v2
 
-      - name: Run Rust core & studio PNG decode tests
+      - name: Run Rust core, modular asset PNG decode & collision tests
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq libxkbcommon-dev libwayland-dev
           cargo test --workspace --lib --verbose
@@ -90,26 +90,26 @@ jobs:
 
       - name: Prepare Release APK Artifact
         run: |
-          cp android/app/build/outputs/apk/release/app-release.apk Lanternbound-v0.2.2-preview-arm64.apk
-          ls -lh Lanternbound-v0.2.2-preview-arm64.apk
+          cp android/app/build/outputs/apk/release/app-release.apk Lanternbound-v0.3.0-preview-arm64.apk
+          ls -lh Lanternbound-v0.3.0-preview-arm64.apk
 
       - name: Upload APK Workflow Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Lanternbound-v0.2.2-preview-arm64
-          path: Lanternbound-v0.2.2-preview-arm64.apk
+          name: Lanternbound-v0.3.0-preview-arm64
+          path: Lanternbound-v0.3.0-preview-arm64.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.2.2-preview
-          name: "Lanternbound v0.2.2-preview (Studio Pixel-Art & HUD Overhaul)"
+          tag_name: v0.3.0-preview
+          name: "Lanternbound v0.3.0-preview (Modular World, Exact Collisions & Full Animations)"
           body: |
-            ### Lanternbound v0.2.2-preview — Studio Pixel-Art, Original HUD & Retro Controller Overhaul
-            - **Real Studio Pixel-Art World & Battle Arena**: Replaced procedural programmer tiles with full 16:9 handcrafted pixel-art illustrations for **Oakhaven Fen** and the **Moonlit Shrine Battle Arena**, paired with tangent-space normal maps and emissive glow maps for real-time WGSL dynamic Soul-Lantern lighting.
-            - **Real Retro Pixelated Controller**: Replaced flat rectangles and missing-glyph arrow boxes with ornate stone-and-brass pixel-art D-Pad buttons and antique-brass Lantern Pulse & Runic Action medallions (with scalable SVG masters in `assets/svg/`).
-            - **Original Fantasy Lantern HUD**: Replaced the full-width top bar with a compact corner-anchored Soul-Lantern Spirit medallion showing live Kindred portraits, Vitality & Wick Resonance bars, and a sleek Oakhaven Fen ribbon.
-            - **Full-Resolution Transparent Sprites**: Crisp alpha-extracted Rowan, Master Tamsin, Rival Maren, Keeper Bram, and all 6 original Lanternbound Kindreds (**Cinderkit**, **Dewnewt**, **Mossling**, **Gloomling**, **Galewren**, **Sparkcog**) with zero placeholders.
-          files: Lanternbound-v0.2.2-preview-arm64.apk
+            ### Lanternbound v0.3.0-preview — Modular World, Exact Collisions, Zero Flickering & Full Animations
+            - **True Modular World Props & Seamless Ground Tiles**: Replaced the single flat map image with modular pixel-art ground tiles (grass, cobblestone, forest dirt, animated moonlit water) and separate Y-sorted prop entities (Lanternwright Cottage, Ancient Oak & Twilight Pine trees, Stone Beacon Brazier, Wooden Footbridge, Lampposts, Marsh Reeds, Benches, Boulders, Fences).
+            - **Exact Per-Prop Collisions & Dynamic Y-Sorting**: Every tree trunk, cottage wall, brazier pedestal, bench, boulder, lamppost, NPC, and pond water tile has its own tight footprint collider—you can walk naturally behind tree canopies and cottage roofs without ever clipping through trunks, fire, or water, and cross the pond over the wooden bridge.
+            - **Real Animations for Everything**: Added a 4-frame animated walk cycle for Rowan, 4-frame dancing fire for the Beacon Brazier, 4-frame wind-swaying marsh reeds, 2-frame glowing lampposts, 2-frame fluttering golden fairy-wisps, WGSL tree canopy wind-sway, shimmering pond water ripples, and NPC idle breathing.
+            - **Zero Flickering & Zero Placeholders**: Clamped WGSL shader output to clean SDR range, replaced all flat colored square/shadow placeholders with real pixel-art wisp & oval shadow sprites, and fixed the missing-glyph HUD boxes.
+          files: Lanternbound-v0.3.0-preview-arm64.apk
           prerelease: true
           make_latest: true

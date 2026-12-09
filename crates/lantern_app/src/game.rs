@@ -2,17 +2,19 @@ use bevy::image::{CompressedImageFormats, ImageSampler, ImageType};
 use bevy::prelude::*;
 use bevy::render::camera::ScalingMode;
 use bevy::render::render_asset::RenderAssetUsages;
-use lantern_core::{
-    BattleAction, BattleOutcome, BattleState, KindredInstance, NPCS,
-};
+use lantern_core::{BattleAction, BattleOutcome, BattleState, KindredInstance, NPCS};
 
 use crate::shaders::{LanternUniforms, LanternWorldMaterial};
 
-const WORLD_W: f32 = 960.0;
-const WORLD_H: f32 = 540.0;
-const HALF_W: f32 = WORLD_W * 0.5;
-const HALF_H: f32 = WORLD_H * 0.5;
-const BEACON_POS: Vec2 = Vec2::new(56.0, 42.0);
+const TILE_SIZE: f32 = 64.0;
+const MAP_COLS: usize = 18;
+const MAP_ROWS: usize = 10;
+const WORLD_W: f32 = MAP_COLS as f32 * TILE_SIZE; // 1152.0
+const WORLD_H: f32 = MAP_ROWS as f32 * TILE_SIZE; // 640.0
+const HALF_W: f32 = WORLD_W * 0.5; // 576.0
+const HALF_H: f32 = WORLD_H * 0.5; // 320.0
+const BEACON_POS: Vec2 = Vec2::new(0.0, 24.0);
+const PLAYER_SPAWN: Vec2 = Vec2::new(-8.0, -56.0);
 
 #[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum GameScreen {
@@ -22,11 +24,67 @@ pub enum GameScreen {
     Battle,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct Aabb2 {
+    pub min_x: f32,
+    pub max_x: f32,
+    pub min_y: f32,
+    pub max_y: f32,
+}
+
+impl Aabb2 {
+    pub const fn from_center(cx: f32, cy: f32, half_w: f32, half_h: f32) -> Self {
+        Self {
+            min_x: cx - half_w,
+            max_x: cx + half_w,
+            min_y: cy - half_h,
+            max_y: cy + half_h,
+        }
+    }
+
+    pub fn contains_circle(&self, p: Vec2, r: f32) -> bool {
+        p.x + r > self.min_x
+            && p.x - r < self.max_x
+            && p.y + r > self.min_y
+            && p.y - r < self.max_y
+    }
+}
+
+#[derive(Resource, Default)]
+pub struct WorldColliders {
+    pub solids: Vec<Aabb2>,
+    pub wild_zones: Vec<Aabb2>,
+}
+
 #[derive(Resource)]
 pub struct StudioAssets {
-    pub map_albedo: Handle<Image>,
-    pub map_normal: Handle<Image>,
-    pub map_emissive: Handle<Image>,
+    pub flat_normal: Handle<Image>,
+    pub black_emissive: Handle<Image>,
+    // Modular seamless ground tiles
+    pub tile_grass: Handle<Image>,
+    pub tile_cobble: Handle<Image>,
+    pub tile_dirt: Handle<Image>,
+    pub tile_water: Handle<Image>,
+    // Separate modular environment props
+    pub prop_cottage: Handle<Image>,
+    pub prop_cottage_emissive: Handle<Image>,
+    pub prop_oak_tree: Handle<Image>,
+    pub prop_pine_tree: Handle<Image>,
+    pub prop_bridge: Handle<Image>,
+    pub prop_bench: Handle<Image>,
+    pub prop_boulder: Handle<Image>,
+    pub prop_fence: Handle<Image>,
+    pub shadow_oval: Handle<Image>,
+    // Multi-frame animated sprite sheets
+    pub anim_brazier: Handle<Image>,
+    pub anim_brazier_emissive: Handle<Image>,
+    pub anim_reeds: Handle<Image>,
+    pub anim_lamppost: Handle<Image>,
+    pub anim_lamppost_emissive: Handle<Image>,
+    pub anim_wisp: Handle<Image>,
+    pub anim_rowan: Handle<Image>,
+    pub anim_rowan_emissive: Handle<Image>,
+    // Characters, Kindreds & Battle Arena
     pub arena_albedo: Handle<Image>,
     pub arena_normal: Handle<Image>,
     pub arena_emissive: Handle<Image>,
@@ -37,6 +95,7 @@ pub struct StudioAssets {
     pub kindreds_normal: Handle<Image>,
     pub kindreds_emissive: Handle<Image>,
     pub portraits: [Handle<Image>; 6],
+    // Retro stone-and-brass controller icons
     pub btn_up: Handle<Image>,
     pub btn_down: Handle<Image>,
     pub btn_left: Handle<Image>,
@@ -56,20 +115,20 @@ pub struct WorldNpcDef {
 const WORLD_NPCS: [WorldNpcDef; 3] = [
     WorldNpcDef {
         id: 1,
-        core_npc_idx: 0, // Master Tamsin by the Lanternwright Cottage
-        pos: Vec2::new(-148.0, 32.0),
+        core_npc_idx: 0, // Master Tamsin outside Lanternwright Cottage
+        pos: Vec2::new(-188.0, 26.0),
         flip_x: false,
     },
     WorldNpcDef {
         id: 2,
-        core_npc_idx: 1, // Rival Maren on the eastern cobble road
-        pos: Vec2::new(155.0, -4.0),
+        core_npc_idx: 1, // Rival Maren on the eastern cobblestone approach
+        pos: Vec2::new(112.0, 48.0),
         flip_x: true,
     },
     WorldNpcDef {
         id: 3,
-        core_npc_idx: 2, // Keeper Bram near the southern wooden bridge
-        pos: Vec2::new(-48.0, -112.0),
+        core_npc_idx: 2, // Keeper Bram near the southern road & bridge
+        pos: Vec2::new(-64.0, -160.0),
         flip_x: false,
     },
 ];
@@ -99,7 +158,7 @@ impl Default for GameData {
             party: vec![KindredInstance::new(0, 5)],
             lead_idx: 0,
             wicks: 6,
-            player_pos: Vec2::new(-18.0, -16.0),
+            player_pos: PLAYER_SPAWN,
             facing_left: false,
             is_moving: false,
             walk_cycle: 0.0,
@@ -118,11 +177,6 @@ impl Default for GameData {
 impl GameData {
     pub fn lead(&self) -> &KindredInstance {
         &self.party[self.lead_idx.min(self.party.len().saturating_sub(1))]
-    }
-
-    pub fn lead_mut(&mut self) -> &mut KindredInstance {
-        let idx = self.lead_idx.min(self.party.len().saturating_sub(1));
-        &mut self.party[idx]
     }
 }
 
@@ -143,7 +197,20 @@ pub struct PlayerSprite;
 pub struct PlayerShadow;
 
 #[derive(Component)]
-pub struct FireflyParticle {
+pub struct AnimatedStrip {
+    pub frames: usize,
+    pub fps: f32,
+    pub phase: f32,
+}
+
+#[derive(Component)]
+pub struct NpcIdleAnim {
+    pub base_y: f32,
+    pub phase: f32,
+}
+
+#[derive(Component)]
+pub struct WispParticle {
     pub base: Vec2,
     pub phase: f32,
     pub speed: f32,
@@ -238,9 +305,29 @@ impl FromWorld for StudioAssets {
     fn from_world(world: &mut World) -> Self {
         let mut images = world.resource_mut::<Assets<Image>>();
         Self {
-            map_albedo: load_embedded_png(&mut images, include_bytes!("../../../assets/oakhaven_map.png")),
-            map_normal: load_embedded_png(&mut images, include_bytes!("../../../assets/oakhaven_map_normal.png")),
-            map_emissive: load_embedded_png(&mut images, include_bytes!("../../../assets/oakhaven_map_emissive.png")),
+            flat_normal: load_embedded_png(&mut images, include_bytes!("../../../assets/flat_normal.png")),
+            black_emissive: load_embedded_png(&mut images, include_bytes!("../../../assets/black_emissive.png")),
+            tile_grass: load_embedded_png(&mut images, include_bytes!("../../../assets/tile_grass.png")),
+            tile_cobble: load_embedded_png(&mut images, include_bytes!("../../../assets/tile_cobble.png")),
+            tile_dirt: load_embedded_png(&mut images, include_bytes!("../../../assets/tile_dirt.png")),
+            tile_water: load_embedded_png(&mut images, include_bytes!("../../../assets/tile_water.png")),
+            prop_cottage: load_embedded_png(&mut images, include_bytes!("../../../assets/prop_cottage.png")),
+            prop_cottage_emissive: load_embedded_png(&mut images, include_bytes!("../../../assets/prop_cottage_emissive.png")),
+            prop_oak_tree: load_embedded_png(&mut images, include_bytes!("../../../assets/prop_oak_tree.png")),
+            prop_pine_tree: load_embedded_png(&mut images, include_bytes!("../../../assets/prop_pine_tree.png")),
+            prop_bridge: load_embedded_png(&mut images, include_bytes!("../../../assets/prop_bridge.png")),
+            prop_bench: load_embedded_png(&mut images, include_bytes!("../../../assets/prop_bench.png")),
+            prop_boulder: load_embedded_png(&mut images, include_bytes!("../../../assets/prop_boulder.png")),
+            prop_fence: load_embedded_png(&mut images, include_bytes!("../../../assets/prop_fence.png")),
+            shadow_oval: load_embedded_png(&mut images, include_bytes!("../../../assets/shadow_oval.png")),
+            anim_brazier: load_embedded_png(&mut images, include_bytes!("../../../assets/anim_brazier.png")),
+            anim_brazier_emissive: load_embedded_png(&mut images, include_bytes!("../../../assets/anim_brazier_emissive.png")),
+            anim_reeds: load_embedded_png(&mut images, include_bytes!("../../../assets/anim_reeds.png")),
+            anim_lamppost: load_embedded_png(&mut images, include_bytes!("../../../assets/anim_lamppost.png")),
+            anim_lamppost_emissive: load_embedded_png(&mut images, include_bytes!("../../../assets/anim_lamppost_emissive.png")),
+            anim_wisp: load_embedded_png(&mut images, include_bytes!("../../../assets/anim_wisp.png")),
+            anim_rowan: load_embedded_png(&mut images, include_bytes!("../../../assets/anim_rowan.png")),
+            anim_rowan_emissive: load_embedded_png(&mut images, include_bytes!("../../../assets/anim_rowan_emissive.png")),
             arena_albedo: load_embedded_png(&mut images, include_bytes!("../../../assets/battle_arena.png")),
             arena_normal: load_embedded_png(&mut images, include_bytes!("../../../assets/battle_arena_normal.png")),
             arena_emissive: load_embedded_png(&mut images, include_bytes!("../../../assets/battle_arena_emissive.png")),
@@ -272,34 +359,214 @@ fn char_uv_rect(char_id: usize) -> Vec4 {
     Vec4::new((char_id % 4) as f32 / 4.0, 0.0, 0.25, 1.0)
 }
 
+fn strip_uv_rect(frame: usize, total_frames: usize) -> Vec4 {
+    let w = 1.0 / (total_frames.max(1) as f32);
+    Vec4::new((frame % total_frames.max(1)) as f32 * w, 0.0, w, 1.0)
+}
+
 fn kindred_uv_rect(species_id: usize) -> Vec4 {
     let col = (species_id % 3) as f32;
     let row = ((species_id / 3) % 2) as f32;
     Vec4::new(col / 3.0, row / 2.0, 1.0 / 3.0, 0.5)
 }
 
-fn is_blocked_world_pos(p: Vec2) -> bool {
-    if p.x < -385.0 || p.x > 385.0 || p.y < -205.0 || p.y > 205.0 {
+fn y_sort_z(foot_y: f32) -> f32 {
+    10.0 + (HALF_H - foot_y) * 0.01
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TileKind {
+    Grass,
+    Cobble,
+    Dirt,
+    Water,
+}
+
+fn tile_kind_at(col: usize, row: usize) -> TileKind {
+    // Moonlit Fen Pond in lower-right (cols 11..=15, rows 1..=3 -> x: 128..448, y: -256..-64)
+    if (11..=15).contains(&col) && (1..=3).contains(&row) {
+        return TileKind::Water;
+    }
+    // Central Cobblestone Square around Oakhaven Beacon
+    if (7..=10).contains(&col) && (4..=6).contains(&row) {
+        return TileKind::Cobble;
+    }
+    // West Cobblestone Lane to Master Tamsin's Cottage
+    if (4..=6).contains(&col) && row == 5 {
+        return TileKind::Cobble;
+    }
+    // North Trail
+    if (8..=9).contains(&col) && row >= 7 {
+        return TileKind::Cobble;
+    }
+    // South Road past Keeper Bram & east approach to the Wooden Footbridge
+    if (7..=8).contains(&col) && (1..=3).contains(&row) {
+        return TileKind::Cobble;
+    }
+    if (9..=10).contains(&col) && row == 2 {
+        return TileKind::Cobble;
+    }
+    // Cozy dirt approaches & eastern shore clearing beyond the bridge
+    if col == 16 && (2..=6).contains(&row) {
+        return TileKind::Dirt;
+    }
+    if (3..=6).contains(&col) && row == 4 {
+        return TileKind::Dirt;
+    }
+    TileKind::Grass
+}
+
+fn build_world_colliders() -> WorldColliders {
+    let mut c = WorldColliders::default();
+
+    // 1. Lanternwright Cottage (foot at (-270, 82), size 196x196) — tight base foundation collider
+    // Rowan can walk cleanly behind the thatched roof (y > 142) and cannot clip walls!
+    c.solids.push(Aabb2::from_center(-270.0, 112.0, 74.0, 34.0));
+
+    // 2. Central Oakhaven Beacon Brazier (foot at (0, 24), size 78x78) — tight stone pedestal collider
+    c.solids.push(Aabb2::from_center(BEACON_POS.x, BEACON_POS.y + 8.0, 22.0, 16.0));
+
+    // 3. Ancient Oak Trees — tight trunk-root colliders (walkable behind leafy canopies!)
+    for &(tx, ty) in OAK_TREES {
+        c.solids.push(Aabb2::from_center(tx, ty + 8.0, 22.0, 13.0));
+    }
+
+    // 4. Twilight Pine Trees — tight trunk colliders
+    for &(tx, ty) in PINE_TREES {
+        c.solids.push(Aabb2::from_center(tx, ty + 8.0, 15.0, 11.0));
+    }
+
+    // 5. Animated Lampposts — tight post base colliders
+    for &(lx, ly) in LAMPPOSTS {
+        c.solids.push(Aabb2::from_center(lx, ly + 4.0, 8.0, 8.0));
+    }
+
+    // 6. Benches, Boulders & Fences — tight base colliders
+    for &(bx, by) in BENCHES {
+        c.solids.push(Aabb2::from_center(bx, by + 6.0, 24.0, 10.0));
+    }
+    for &(rx, ry) in BOULDERS {
+        c.solids.push(Aabb2::from_center(rx, ry + 6.0, 18.0, 12.0));
+    }
+    for &(fx, fy) in FENCES {
+        c.solids.push(Aabb2::from_center(fx, fy + 6.0, 34.0, 9.0));
+    }
+
+    // 7. NPCs — soft body colliders so Rowan stands beside them cleanly instead of overlapping
+    for npc in WORLD_NPCS.iter() {
+        c.solids.push(Aabb2::from_center(npc.pos.x, npc.pos.y, 14.0, 10.0));
+    }
+
+    // 8. Wild Spirit Reed Marsh encounter zones (NE fen & SW marsh)
+    c.wild_zones.push(Aabb2::from_center(310.0, 135.0, 130.0, 75.0));
+    c.wild_zones.push(Aabb2::from_center(-315.0, -140.0, 125.0, 75.0));
+
+    c
+}
+
+const OAK_TREES: &[(f32, f32)] = &[
+    (-460.0, 175.0),
+    (-110.0, 215.0),
+    (150.0, 215.0),
+    (430.0, 195.0),
+    (-475.0, -25.0),
+    (-455.0, -225.0),
+    (475.0, 30.0),
+    (480.0, -210.0),
+    (-175.0, -245.0),
+    (45.0, -250.0),
+];
+
+const PINE_TREES: &[(f32, f32)] = &[
+    (-370.0, 225.0),
+    (-220.0, 235.0),
+    (285.0, 225.0),
+    (495.0, 120.0),
+    (-500.0, 80.0),
+    (-495.0, -135.0),
+    (-310.0, -250.0),
+    (495.0, -85.0),
+];
+
+const LAMPPOSTS: &[(f32, f32)] = &[
+    (-125.0, 92.0),
+    (96.0, 112.0),
+    (-118.0, -118.0),
+    (92.0, -122.0),
+    (458.0, -122.0),
+];
+
+const BENCHES: &[(f32, f32)] = &[
+    (-385.0, 24.0),
+    (138.0, -18.0),
+    (-185.0, -185.0),
+];
+
+const BOULDERS: &[(f32, f32)] = &[
+    (-160.0, 155.0),
+    (210.0, 185.0),
+    (-385.0, -85.0),
+    (102.0, -225.0),
+];
+
+const FENCES: &[(f32, f32)] = &[
+    (-395.0, 108.0),
+    (-160.0, 118.0),
+];
+
+const REED_CLUMPS: &[(f32, f32)] = &[
+    // Northeastern wild marsh
+    (225.0, 145.0),
+    (285.0, 165.0),
+    (345.0, 150.0),
+    (395.0, 125.0),
+    (255.0, 95.0),
+    (320.0, 95.0),
+    (380.0, 75.0),
+    // Southwestern wild marsh
+    (-245.0, -110.0),
+    (-310.0, -125.0),
+    (-375.0, -145.0),
+    (-270.0, -175.0),
+    (-340.0, -185.0),
+    (-405.0, -195.0),
+];
+
+// Wooden footbridge spanning the Moonlit Pond horizontally (y ~ -160, x: 120..456 via twin span)
+const BRIDGE_CENTER_A: Vec2 = Vec2::new(210.0, -160.0);
+const BRIDGE_CENTER_B: Vec2 = Vec2::new(366.0, -160.0);
+
+fn is_on_bridge(p: Vec2) -> bool {
+    p.x >= 116.0 && p.x <= 462.0 && p.y >= -184.0 && p.y <= -136.0
+}
+
+fn is_in_pond_water(p: Vec2) -> bool {
+    // Matches TileKind::Water: cols 11..=15 -> x: [128, 448], rows 1..=3 -> y: [-256, -64]
+    let r = 10.0;
+    p.x + r > 128.0 && p.x - r < 448.0 && p.y + r > -256.0 && p.y - r < -64.0
+}
+
+fn is_blocked_world_pos(p: Vec2, colliders: &WorldColliders) -> bool {
+    // Outer clearing perimeter
+    if p.x < -520.0 || p.x > 520.0 || p.y < -275.0 || p.y > 265.0 {
         return true;
     }
-    if p.x > -340.0 && p.x < -125.0 && p.y > 42.0 && p.y < 200.0 {
+    // Pond water blocks walking EXCEPT across the wooden footbridge deck
+    if is_in_pond_water(p) && !is_on_bridge(p) {
         return true;
     }
-    if p.distance(BEACON_POS) < 38.0 {
-        return true;
-    }
-    let on_bridge = p.x > 125.0 && p.x < 310.0 && p.y > -165.0 && p.y < -95.0;
-    let in_lower_pond = p.x > 65.0 && p.x < 365.0 && p.y > -215.0 && p.y < -35.0;
-    if in_lower_pond && !on_bridge {
-        return true;
+    // Exact per-prop colliders
+    let foot_r = 11.0;
+    for box2 in &colliders.solids {
+        if box2.contains_circle(p, foot_r) {
+            return true;
+        }
     }
     false
 }
 
-fn is_wild_marsh_zone(p: Vec2) -> bool {
-    let upper_fen = p.x > 135.0 && p.x < 370.0 && p.y > 40.0 && p.y < 185.0;
-    let lower_marsh = p.x > -365.0 && p.x < -125.0 && p.y > -195.0 && p.y < -48.0;
-    upper_fen || lower_marsh
+fn is_wild_marsh_zone(p: Vec2, colliders: &WorldColliders) -> bool {
+    colliders.wild_zones.iter().any(|z| z.contains_circle(p, 4.0))
 }
 
 pub struct LanternGamePlugin;
@@ -310,6 +577,7 @@ impl Plugin for LanternGamePlugin {
             .init_resource::<StudioAssets>()
             .init_resource::<GameData>()
             .init_resource::<TouchInputState>()
+            .insert_resource(build_world_colliders())
             .add_systems(Startup, setup_world_and_assets)
             .add_systems(OnEnter(GameScreen::Title), spawn_title_ui)
             .add_systems(OnExit(GameScreen::Title), despawn_entities::<TitleUiRoot>)
@@ -336,7 +604,14 @@ impl Plugin for LanternGamePlugin {
                 (handle_battle_buttons, animate_battle_sprites)
                     .run_if(in_state(GameScreen::Battle)),
             )
-            .add_systems(Update, (update_world_shaders_and_animations, animate_fireflies));
+            .add_systems(
+                Update,
+                (
+                    update_world_shaders_and_animations,
+                    animate_sprite_strips,
+                    animate_npcs_and_wisps,
+                ),
+            );
     }
 }
 
@@ -346,13 +621,35 @@ fn despawn_entities<T: Component>(mut commands: Commands, q: Query<Entity, With<
     }
 }
 
+fn make_world_mat(
+    materials: &mut Assets<LanternWorldMaterial>,
+    albedo: Handle<Image>,
+    normal: Handle<Image>,
+    emissive: Handle<Image>,
+    uv_rect: Vec4,
+    flags_fx: Vec4,
+) -> Handle<LanternWorldMaterial> {
+    materials.add(LanternWorldMaterial {
+        params: LanternUniforms {
+            lantern_pos_radius: Vec4::new(PLAYER_SPAWN.x, PLAYER_SPAWN.y, 220.0, 0.0),
+            lantern_color_ambient: Vec4::new(1.0, 0.76, 0.38, 1.15),
+            beacon_pos_time: Vec4::new(BEACON_POS.x, BEACON_POS.y, 0.0, 0.0),
+            uv_rect,
+            flags_fx,
+        },
+        albedo,
+        normal,
+        emissive,
+    })
+}
+
 fn setup_world_and_assets(
     mut commands: Commands,
     assets: Res<StudioAssets>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<LanternWorldMaterial>>,
 ) {
-
+    // Crisp 16:9 / 20:9 virtual viewport
     let mut proj = OrthographicProjection::default_2d();
     proj.scaling_mode = ScalingMode::FixedVertical {
         viewport_height: 360.0,
@@ -360,114 +657,358 @@ fn setup_world_and_assets(
     commands.spawn((
         Camera2d,
         proj,
-        Transform::from_xyz(0.0, 0.0, 100.0),
+        Transform::from_xyz(PLAYER_SPAWN.x, PLAYER_SPAWN.y, 100.0),
     ));
 
-    let map_mesh = meshes.add(Rectangle::new(WORLD_W, WORLD_H));
-    let map_mat = materials.add(LanternWorldMaterial {
-        params: LanternUniforms {
-            lantern_pos_radius: Vec4::new(-18.0, -16.0, 210.0, 0.0),
-            lantern_color_ambient: Vec4::new(1.0, 0.72, 0.34, 1.35),
-            beacon_pos_time: Vec4::new(BEACON_POS.x, BEACON_POS.y, 0.0, 0.0),
-            uv_rect: Vec4::new(0.0, 0.0, 1.0, 1.0),
-            flags_fx: Vec4::ZERO,
-        },
-        albedo: assets.map_albedo.clone(),
-        normal: assets.map_normal.clone(),
-        emissive: assets.map_emissive.clone(),
-    });
+    // ── 1. MODULAR SEAMLESS GROUND TILE LAYER (18x10 = 1152x640) ─────────────
+    let tile_mesh = meshes.add(Rectangle::new(TILE_SIZE + 0.5, TILE_SIZE + 0.5));
+    let grass_mat = make_world_mat(
+        &mut materials,
+        assets.tile_grass.clone(),
+        assets.flat_normal.clone(),
+        assets.black_emissive.clone(),
+        Vec4::new(0.0, 0.0, 1.0, 1.0),
+        Vec4::ZERO,
+    );
+    let cobble_mat = make_world_mat(
+        &mut materials,
+        assets.tile_cobble.clone(),
+        assets.flat_normal.clone(),
+        assets.black_emissive.clone(),
+        Vec4::new(0.0, 0.0, 1.0, 1.0),
+        Vec4::ZERO,
+    );
+    let dirt_mat = make_world_mat(
+        &mut materials,
+        assets.tile_dirt.clone(),
+        assets.flat_normal.clone(),
+        assets.black_emissive.clone(),
+        Vec4::new(0.0, 0.0, 1.0, 1.0),
+        Vec4::ZERO,
+    );
+    let water_mat = make_world_mat(
+        &mut materials,
+        assets.tile_water.clone(),
+        assets.flat_normal.clone(),
+        assets.black_emissive.clone(),
+        Vec4::new(0.0, 0.0, 1.0, 1.0),
+        Vec4::new(1.0, 0.0, 0.0, 0.0), // WGSL animated water ripples & shimmer!
+    );
+
+    for row in 0..MAP_ROWS {
+        for col in 0..MAP_COLS {
+            let cx = -HALF_W + (col as f32 + 0.5) * TILE_SIZE;
+            let cy = -HALF_H + (row as f32 + 0.5) * TILE_SIZE;
+            let mat = match tile_kind_at(col, row) {
+                TileKind::Grass => grass_mat.clone(),
+                TileKind::Cobble => cobble_mat.clone(),
+                TileKind::Dirt => dirt_mat.clone(),
+                TileKind::Water => water_mat.clone(),
+            };
+            commands.spawn((
+                OverworldRoot,
+                Mesh2d(tile_mesh.clone()),
+                MeshMaterial2d(mat),
+                Transform::from_xyz(cx, cy, 0.0),
+            ));
+        }
+    }
+
+    // ── 2. WOODEN FOOTBRIDGE SPANNING THE MOONLIT POND (Walkable Deck) ───────
+    let bridge_mesh = meshes.add(Rectangle::new(172.0, 96.0));
+    let bridge_mat = make_world_mat(
+        &mut materials,
+        assets.prop_bridge.clone(),
+        assets.flat_normal.clone(),
+        assets.black_emissive.clone(),
+        Vec4::new(0.0, 0.0, 1.0, 1.0),
+        Vec4::ZERO,
+    );
+    for bpos in [BRIDGE_CENTER_A, BRIDGE_CENTER_B] {
+        commands.spawn((
+            OverworldRoot,
+            Mesh2d(bridge_mesh.clone()),
+            MeshMaterial2d(bridge_mat.clone()),
+            Transform::from_xyz(bpos.x, bpos.y, 1.5),
+        ));
+    }
+
+    // ── 3. SEPARATE MODULAR Y-SORTED PROPS (EXACT COLLIDERS) ─────────────────
+    // Lanternwright Cottage (foot at y=82, height 196 -> center y = 82 + 98 = 180)
+    let cottage_mesh = meshes.add(Rectangle::new(196.0, 196.0));
+    let cottage_mat = make_world_mat(
+        &mut materials,
+        assets.prop_cottage.clone(),
+        assets.flat_normal.clone(),
+        assets.prop_cottage_emissive.clone(),
+        Vec4::new(0.0, 0.0, 1.0, 1.0),
+        Vec4::ZERO,
+    );
     commands.spawn((
         OverworldRoot,
-        Mesh2d(map_mesh),
-        MeshMaterial2d(map_mat),
-        Transform::from_xyz(0.0, 0.0, 0.0),
+        Mesh2d(cottage_mesh),
+        MeshMaterial2d(cottage_mat),
+        Transform::from_xyz(-270.0, 178.0, y_sort_z(82.0)),
     ));
 
-    let char_mesh = meshes.add(Rectangle::new(54.0, 68.0));
+    // Central Stone Beacon Brazier (4-frame animated flame + glowing emissive!)
+    let brazier_mesh = meshes.add(Rectangle::new(78.0, 78.0));
+    let brazier_mat = make_world_mat(
+        &mut materials,
+        assets.anim_brazier.clone(),
+        assets.flat_normal.clone(),
+        assets.anim_brazier_emissive.clone(),
+        strip_uv_rect(0, 4),
+        Vec4::ZERO,
+    );
+    commands.spawn((
+        OverworldRoot,
+        AnimatedStrip {
+            frames: 4,
+            fps: 7.5,
+            phase: 0.0,
+        },
+        Mesh2d(brazier_mesh),
+        MeshMaterial2d(brazier_mat),
+        Transform::from_xyz(BEACON_POS.x, BEACON_POS.y + 34.0, y_sort_z(BEACON_POS.y)),
+    ));
 
-    for npc in WORLD_NPCS.iter() {
-        let mat = materials.add(LanternWorldMaterial {
-            params: LanternUniforms {
-                lantern_pos_radius: Vec4::new(-18.0, -16.0, 210.0, 0.0),
-                lantern_color_ambient: Vec4::new(1.0, 0.72, 0.34, 1.35),
-                beacon_pos_time: Vec4::new(BEACON_POS.x, BEACON_POS.y, 0.0, 0.0),
-                uv_rect: char_uv_rect(npc.id),
-                flags_fx: Vec4::ZERO,
+    // Ancient Oak Trees (separate entities with WGSL canopy wind sway!)
+    let oak_mesh = meshes.add(Rectangle::new(152.0, 152.0));
+    let oak_mat = make_world_mat(
+        &mut materials,
+        assets.prop_oak_tree.clone(),
+        assets.flat_normal.clone(),
+        assets.black_emissive.clone(),
+        Vec4::new(0.0, 0.0, 1.0, 1.0),
+        Vec4::new(0.0, 1.0, 0.0, 0.0), // wind sway enabled
+    );
+    for &(tx, ty) in OAK_TREES {
+        commands.spawn((
+            OverworldRoot,
+            Mesh2d(oak_mesh.clone()),
+            MeshMaterial2d(oak_mat.clone()),
+            Transform::from_xyz(tx, ty + 70.0, y_sort_z(ty)),
+        ));
+    }
+
+    // Twilight Pine Trees (separate entities with WGSL canopy wind sway!)
+    let pine_mesh = meshes.add(Rectangle::new(110.0, 152.0));
+    let pine_mat = make_world_mat(
+        &mut materials,
+        assets.prop_pine_tree.clone(),
+        assets.flat_normal.clone(),
+        assets.black_emissive.clone(),
+        Vec4::new(0.0, 0.0, 1.0, 1.0),
+        Vec4::new(0.0, 1.0, 0.0, 0.0),
+    );
+    for &(tx, ty) in PINE_TREES {
+        commands.spawn((
+            OverworldRoot,
+            Mesh2d(pine_mesh.clone()),
+            MeshMaterial2d(pine_mat.clone()),
+            Transform::from_xyz(tx, ty + 70.0, y_sort_z(ty)),
+        ));
+    }
+
+    // Animated Iron & Brass Lampposts (2-frame warm lantern flicker)
+    let lamp_mesh = meshes.add(Rectangle::new(66.0, 82.0));
+    for (idx, &(lx, ly)) in LAMPPOSTS.iter().enumerate() {
+        let lamp_mat = make_world_mat(
+            &mut materials,
+            assets.anim_lamppost.clone(),
+            assets.flat_normal.clone(),
+            assets.anim_lamppost_emissive.clone(),
+            strip_uv_rect(0, 2),
+            Vec4::ZERO,
+        );
+        commands.spawn((
+            OverworldRoot,
+            AnimatedStrip {
+                frames: 2,
+                fps: 2.6,
+                phase: idx as f32 * 0.6,
             },
-            albedo: assets.chars_albedo.clone(),
-            normal: assets.chars_normal.clone(),
-            emissive: assets.chars_emissive.clone(),
-        });
-        let z_depth = 5.0 + (HALF_H - npc.pos.y) * 0.01;
+            Mesh2d(lamp_mesh.clone()),
+            MeshMaterial2d(lamp_mat),
+            Transform::from_xyz(lx, ly + 38.0, y_sort_z(ly)),
+        ));
+    }
+
+    // Benches, Boulders & Fences
+    let bench_mesh = meshes.add(Rectangle::new(64.0, 44.0));
+    let bench_mat = make_world_mat(
+        &mut materials,
+        assets.prop_bench.clone(),
+        assets.flat_normal.clone(),
+        assets.black_emissive.clone(),
+        Vec4::new(0.0, 0.0, 1.0, 1.0),
+        Vec4::ZERO,
+    );
+    for &(bx, by) in BENCHES {
+        commands.spawn((
+            OverworldRoot,
+            Mesh2d(bench_mesh.clone()),
+            MeshMaterial2d(bench_mat.clone()),
+            Transform::from_xyz(bx, by + 18.0, y_sort_z(by)),
+        ));
+    }
+
+    let boulder_mesh = meshes.add(Rectangle::new(50.0, 42.0));
+    let boulder_mat = make_world_mat(
+        &mut materials,
+        assets.prop_boulder.clone(),
+        assets.flat_normal.clone(),
+        assets.black_emissive.clone(),
+        Vec4::new(0.0, 0.0, 1.0, 1.0),
+        Vec4::ZERO,
+    );
+    for &(rx, ry) in BOULDERS {
+        commands.spawn((
+            OverworldRoot,
+            Mesh2d(boulder_mesh.clone()),
+            MeshMaterial2d(boulder_mat.clone()),
+            Transform::from_xyz(rx, ry + 16.0, y_sort_z(ry)),
+        ));
+    }
+
+    let fence_mesh = meshes.add(Rectangle::new(82.0, 42.0));
+    let fence_mat = make_world_mat(
+        &mut materials,
+        assets.prop_fence.clone(),
+        assets.flat_normal.clone(),
+        assets.black_emissive.clone(),
+        Vec4::new(0.0, 0.0, 1.0, 1.0),
+        Vec4::ZERO,
+    );
+    for &(fx, fy) in FENCES {
+        commands.spawn((
+            OverworldRoot,
+            Mesh2d(fence_mesh.clone()),
+            MeshMaterial2d(fence_mat.clone()),
+            Transform::from_xyz(fx, fy + 16.0, y_sort_z(fy)),
+        ));
+    }
+
+    // Animated Swaying Marsh Cattail Reeds (4-frame wind wave, walkable wild encounter zones!)
+    let reed_mesh = meshes.add(Rectangle::new(66.0, 66.0));
+    for (idx, &(rx, ry)) in REED_CLUMPS.iter().enumerate() {
+        let reed_mat = make_world_mat(
+            &mut materials,
+            assets.anim_reeds.clone(),
+            assets.flat_normal.clone(),
+            assets.black_emissive.clone(),
+            strip_uv_rect(idx % 4, 4),
+            Vec4::ZERO,
+        );
+        commands.spawn((
+            OverworldRoot,
+            AnimatedStrip {
+                frames: 4,
+                fps: 3.4,
+                phase: idx as f32 * 0.45,
+            },
+            Mesh2d(reed_mesh.clone()),
+            MeshMaterial2d(reed_mat),
+            Transform::from_xyz(rx, ry + 26.0, y_sort_z(ry)),
+        ));
+    }
+
+    // ── 4. NPCS WITH SOFT OVAL SHADOWS & IDLE BREATHING ANIMATION ────────────
+    let char_mesh = meshes.add(Rectangle::new(54.0, 68.0));
+    for (idx, npc) in WORLD_NPCS.iter().enumerate() {
+        let mat = make_world_mat(
+            &mut materials,
+            assets.chars_albedo.clone(),
+            assets.chars_normal.clone(),
+            assets.chars_emissive.clone(),
+            char_uv_rect(npc.id),
+            Vec4::ZERO,
+        );
         commands.spawn((
             OverworldRoot,
             Sprite {
-                color: Color::srgba(0.03, 0.04, 0.08, 0.45),
-                custom_size: Some(Vec2::new(30.0, 10.0)),
+                image: assets.shadow_oval.clone(),
+                custom_size: Some(Vec2::new(34.0, 14.0)),
                 ..default()
             },
-            Transform::from_xyz(npc.pos.x, npc.pos.y - 26.0, z_depth - 0.05),
+            Transform::from_xyz(npc.pos.x, npc.pos.y - 2.0, 2.0),
         ));
         commands.spawn((
             OverworldRoot,
+            NpcIdleAnim {
+                base_y: npc.pos.y + 28.0,
+                phase: idx as f32 * 1.4,
+            },
             Mesh2d(char_mesh.clone()),
             MeshMaterial2d(mat),
-            Transform::from_xyz(npc.pos.x, npc.pos.y + 4.0, z_depth)
+            Transform::from_xyz(npc.pos.x, npc.pos.y + 28.0, y_sort_z(npc.pos.y))
                 .with_scale(Vec3::new(if npc.flip_x { -1.0 } else { 1.0 }, 1.0, 1.0)),
         ));
     }
 
+    // ── 5. ROWAN (PROTAGONIST) WITH 4-FRAME WALK CYCLE & SOFT OVAL SHADOW ────
     commands.spawn((
         OverworldRoot,
         PlayerShadow,
         Sprite {
-            color: Color::srgba(0.03, 0.04, 0.08, 0.50),
-            custom_size: Some(Vec2::new(32.0, 11.0)),
+            image: assets.shadow_oval.clone(),
+            custom_size: Some(Vec2::new(36.0, 15.0)),
             ..default()
         },
-        Transform::from_xyz(-18.0, -42.0, 5.5),
+        Transform::from_xyz(PLAYER_SPAWN.x, PLAYER_SPAWN.y - 2.0, 2.0),
     ));
 
-    let rowan_mat = materials.add(LanternWorldMaterial {
-        params: LanternUniforms {
-            lantern_pos_radius: Vec4::new(-18.0, -16.0, 210.0, 0.0),
-            lantern_color_ambient: Vec4::new(1.0, 0.72, 0.34, 1.35),
-            beacon_pos_time: Vec4::new(BEACON_POS.x, BEACON_POS.y, 0.0, 0.0),
-            uv_rect: char_uv_rect(0),
-            flags_fx: Vec4::ZERO,
-        },
-        albedo: assets.chars_albedo.clone(),
-        normal: assets.chars_normal.clone(),
-        emissive: assets.chars_emissive.clone(),
-    });
+    let rowan_mesh = meshes.add(Rectangle::new(62.0, 62.0));
+    let rowan_mat = make_world_mat(
+        &mut materials,
+        assets.anim_rowan.clone(),
+        assets.flat_normal.clone(),
+        assets.anim_rowan_emissive.clone(),
+        strip_uv_rect(0, 4),
+        Vec4::ZERO,
+    );
     commands.spawn((
         OverworldRoot,
         PlayerSprite,
-        Mesh2d(char_mesh),
+        Mesh2d(rowan_mesh),
         MeshMaterial2d(rowan_mat),
-        Transform::from_xyz(-18.0, -12.0, 6.0),
+        Transform::from_xyz(PLAYER_SPAWN.x, PLAYER_SPAWN.y + 26.0, y_sort_z(PLAYER_SPAWN.y)),
     ));
 
-    for i in 0..24 {
-        let fx = -380.0 + ((i * 73) % 760) as f32;
-        let fy = -190.0 + ((i * 59) % 380) as f32;
+    // ── 6. ANIMATED GOLDEN FAIRY-WISP SPRITES (ZERO SQUARE PLACEHOLDERS!) ────
+    let wisp_mesh = meshes.add(Rectangle::new(18.0, 18.0));
+    for i in 0..14 {
+        let fx = -440.0 + ((i * 97) % 880) as f32;
+        let fy = -220.0 + ((i * 67) % 440) as f32;
+        let wisp_mat = make_world_mat(
+            &mut materials,
+            assets.anim_wisp.clone(),
+            assets.flat_normal.clone(),
+            assets.anim_wisp.clone(),
+            strip_uv_rect(i % 2, 2),
+            Vec4::ZERO,
+        );
         commands.spawn((
-            FireflyParticle {
+            OverworldRoot,
+            WispParticle {
                 base: Vec2::new(fx, fy),
-                phase: i as f32 * 0.75,
-                speed: 0.7 + (i % 5) as f32 * 0.22,
+                phase: i as f32 * 0.85,
+                speed: 0.65 + (i % 4) as f32 * 0.18,
             },
-            Sprite {
-                color: Color::srgba(1.0, 0.90, 0.45, 0.82),
-                custom_size: Some(Vec2::splat(3.5)),
-                ..default()
+            AnimatedStrip {
+                frames: 2,
+                fps: 6.0,
+                phase: i as f32 * 0.3,
             },
-            Transform::from_xyz(fx, fy, 15.0),
+            Mesh2d(wisp_mesh.clone()),
+            MeshMaterial2d(wisp_mat),
+            Transform::from_xyz(fx, fy, 22.0),
         ));
     }
-
 }
 
+// ── TITLE & STARTER SELECTION UI ─────────────────────────────────────────────
 fn spawn_title_ui(mut commands: Commands, assets: Res<StudioAssets>) {
     commands
         .spawn((
@@ -481,7 +1022,7 @@ fn spawn_title_ui(mut commands: Commands, assets: Res<StudioAssets>) {
                 row_gap: Val::Px(12.0),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.05, 0.06, 0.11, 0.72)),
+            BackgroundColor(Color::srgba(0.05, 0.06, 0.11, 0.76)),
         ))
         .with_children(|root| {
             root.spawn((
@@ -493,7 +1034,7 @@ fn spawn_title_ui(mut commands: Commands, assets: Res<StudioAssets>) {
                 TextColor(Color::srgb(1.0, 0.85, 0.44)),
             ));
             root.spawn((
-                Text::new("Oaths of Kestrel Reach  •  Bind your first Lantern Spirit"),
+                Text::new("Oaths of Kestrel Reach  |  Bind your first Lantern Spirit"),
                 TextFont {
                     font_size: 16.0,
                     ..default()
@@ -576,6 +1117,7 @@ fn handle_title_buttons(
     }
 }
 
+// ── ORIGINAL FANTASY HUD & RETRO PIXELATED CONTROLLER ────────────────────────
 fn spawn_overworld_ui(mut commands: Commands, assets: Res<StudioAssets>, game: Res<GameData>) {
     let lead_id = game.lead().species_id.min(5);
     commands
@@ -598,6 +1140,7 @@ fn spawn_overworld_ui(mut commands: Commands, assets: Res<StudioAssets>, game: R
                 ..default()
             })
             .with_children(|top| {
+                // Left: Corner-anchored Soul-Lantern Spirit Crest
                 top.spawn((
                     Node {
                         flex_direction: FlexDirection::Row,
@@ -607,7 +1150,7 @@ fn spawn_overworld_ui(mut commands: Commands, assets: Res<StudioAssets>, game: R
                         border: UiRect::all(Val::Px(2.0)),
                         ..default()
                     },
-                    BackgroundColor(Color::srgba(0.07, 0.08, 0.14, 0.80)),
+                    BackgroundColor(Color::srgba(0.07, 0.08, 0.14, 0.82)),
                     BorderColor(Color::srgb(0.84, 0.68, 0.36)),
                 ))
                 .with_children(|crest| {
@@ -629,7 +1172,7 @@ fn spawn_overworld_ui(mut commands: Commands, assets: Res<StudioAssets>, game: R
                         .with_children(|info| {
                             info.spawn((
                                 HudNameText,
-                                Text::new("Cinderkit  Lv.5"),
+                                Text::new("Cinderkit  Lv.5  |  Ember"),
                                 TextFont {
                                     font_size: 14.0,
                                     ..default()
@@ -677,6 +1220,7 @@ fn spawn_overworld_ui(mut commands: Commands, assets: Res<StudioAssets>, game: R
                         });
                 });
 
+                // Right: Compact Location & Soul-Wick Ribbon (Pure ASCII — zero tofu boxes!)
                 top.spawn((
                     Node {
                         flex_direction: FlexDirection::Column,
@@ -686,7 +1230,7 @@ fn spawn_overworld_ui(mut commands: Commands, assets: Res<StudioAssets>, game: R
                         border: UiRect::all(Val::Px(2.0)),
                         ..default()
                     },
-                    BackgroundColor(Color::srgba(0.07, 0.08, 0.14, 0.78)),
+                    BackgroundColor(Color::srgba(0.07, 0.08, 0.14, 0.80)),
                     BorderColor(Color::srgb(0.84, 0.68, 0.36)),
                 ))
                 .with_children(|rib| {
@@ -700,7 +1244,7 @@ fn spawn_overworld_ui(mut commands: Commands, assets: Res<StudioAssets>, game: R
                     ));
                     rib.spawn((
                         HudWicksBadgeText,
-                        Text::new("Soul Wicks: 6  •  Spirits: 1"),
+                        Text::new("Soul Wicks: 6  |  Spirits: 1"),
                         TextFont {
                             font_size: 12.0,
                             ..default()
@@ -710,6 +1254,7 @@ fn spawn_overworld_ui(mut commands: Commands, assets: Res<StudioAssets>, game: R
                 });
             });
 
+            // CENTER-BOTTOM DIALOGUE SCROLL
             root.spawn((
                 DialogueBoxRoot,
                 Visibility::Hidden,
@@ -746,6 +1291,7 @@ fn spawn_overworld_ui(mut commands: Commands, assets: Res<StudioAssets>, game: R
                 ));
             });
 
+            // BOTTOM CONTROLS: Retro Stone-and-Brass D-Pad + Brass Medallions
             root.spawn(Node {
                 width: Val::Percent(100.0),
                 justify_content: JustifyContent::SpaceBetween,
@@ -817,7 +1363,8 @@ fn read_virtual_and_keyboard_input(
     mut prev_l: Local<bool>,
 ) {
     let mut mv = Vec2::ZERO;
-    let mut a_down = keys.pressed(KeyCode::KeyZ) || keys.pressed(KeyCode::Space) || keys.pressed(KeyCode::Enter);
+    let mut a_down =
+        keys.pressed(KeyCode::KeyZ) || keys.pressed(KeyCode::Space) || keys.pressed(KeyCode::Enter);
     let mut l_down = keys.pressed(KeyCode::KeyL) || keys.pressed(KeyCode::KeyX);
 
     if keys.pressed(KeyCode::ArrowUp) || keys.pressed(KeyCode::KeyW) {
@@ -866,14 +1413,20 @@ fn read_virtual_and_keyboard_input(
 fn update_overworld_movement_and_events(
     time: Res<Time>,
     input: Res<TouchInputState>,
+    colliders: Res<WorldColliders>,
     mut game: ResMut<GameData>,
     mut next_state: ResMut<NextState<GameScreen>>,
-    mut player_q: Query<&mut Transform, (With<PlayerSprite>, Without<Camera2d>, Without<PlayerShadow>)>,
+    mut materials: ResMut<Assets<LanternWorldMaterial>>,
+    mut player_q: Query<
+        (&mut Transform, &MeshMaterial2d<LanternWorldMaterial>),
+        (With<PlayerSprite>, Without<Camera2d>, Without<PlayerShadow>),
+    >,
     mut shadow_q: Query<&mut Transform, (With<PlayerShadow>, Without<Camera2d>, Without<PlayerSprite>)>,
     mut cam_q: Query<&mut Transform, (With<Camera2d>, Without<PlayerSprite>, Without<PlayerShadow>)>,
 ) {
     let dt = time.delta_secs();
 
+    // Soul-Lantern Pulse & Spirit Cycling
     if input.lantern_pressed {
         game.lantern_pulse = 1.0;
         if game.party.len() > 1 {
@@ -882,6 +1435,7 @@ fn update_overworld_movement_and_events(
     }
     game.lantern_pulse = (game.lantern_pulse - dt * 1.4).max(0.0);
 
+    // Handle Interaction (Talk / Beacon Shrine Heal / Rival Spirit Duel)
     if input.interact_pressed {
         if let Some((_, _, triggers_rival)) = game.active_dialogue.take() {
             if triggers_rival {
@@ -912,7 +1466,7 @@ fn update_overworld_movement_and_events(
         }
 
         for wnpc in WORLD_NPCS.iter() {
-            if game.player_pos.distance(wnpc.pos) < 70.0 {
+            if game.player_pos.distance(wnpc.pos) < 72.0 {
                 let npc = &NPCS[wnpc.core_npc_idx];
                 if npc.heals {
                     for k in &mut game.party {
@@ -936,7 +1490,8 @@ fn update_overworld_movement_and_events(
         return;
     }
 
-    let speed = 118.0;
+    // Smooth movement with exact per-prop & water collision
+    let speed = 122.0;
     let delta = input.move_vec * speed * dt;
     game.is_moving = delta.length_squared() > 0.001;
 
@@ -948,21 +1503,24 @@ fn update_overworld_movement_and_events(
         }
 
         let try_x = Vec2::new(game.player_pos.x + delta.x, game.player_pos.y);
-        if !is_blocked_world_pos(try_x) {
+        if !is_blocked_world_pos(try_x, &colliders) {
             game.player_pos.x = try_x.x;
         }
         let try_y = Vec2::new(game.player_pos.x, game.player_pos.y + delta.y);
-        if !is_blocked_world_pos(try_y) {
+        if !is_blocked_world_pos(try_y, &colliders) {
             game.player_pos.y = try_y.y;
         }
 
-        game.walk_cycle += dt * 11.0;
+        game.walk_cycle += dt * 8.5;
         game.step_dist += delta.length();
 
-        if game.step_dist >= 68.0 {
+        if game.step_dist >= 72.0 {
             game.step_dist = 0.0;
-            if is_wild_marsh_zone(game.player_pos) {
-                game.rng_counter = game.rng_counter.wrapping_mul(1664525).wrapping_add(1013904223);
+            if is_wild_marsh_zone(game.player_pos, &colliders) {
+                game.rng_counter = game
+                    .rng_counter
+                    .wrapping_mul(1664525)
+                    .wrapping_add(1013904223);
                 if (game.rng_counter % 100) < 34 {
                     let wild_pool = [3usize, 4, 5, 1, 2];
                     let sp = wild_pool[(game.rng_counter as usize / 7) % wild_pool.len()];
@@ -977,28 +1535,38 @@ fn update_overworld_movement_and_events(
         game.walk_cycle = 0.0;
     }
 
-    let bob_y = if game.is_moving {
-        game.walk_cycle.sin().abs() * 3.8
+    // 4-frame Rowan walk-cycle animation + subtle breathing
+    let frame_idx = if game.is_moving {
+        (game.walk_cycle as usize) % 4
     } else {
-        (time.elapsed_secs() * 2.4).sin() * 1.0
+        0
     };
-    let z_depth = 5.0 + (HALF_H - game.player_pos.y) * 0.01;
+    let bob_y = if game.is_moving {
+        (game.walk_cycle * std::f32::consts::PI).sin().abs() * 1.8
+    } else {
+        (time.elapsed_secs() * 2.4).sin() * 0.9
+    };
+    let z_depth = y_sort_z(game.player_pos.y);
 
-    if let Ok(mut pt) = player_q.get_single_mut() {
+    if let Ok((mut pt, mat_h)) = player_q.get_single_mut() {
         pt.translation.x = game.player_pos.x;
-        pt.translation.y = game.player_pos.y + 4.0 + bob_y;
+        pt.translation.y = game.player_pos.y + 26.0 + bob_y;
         pt.translation.z = z_depth;
         pt.scale.x = if game.facing_left { -1.0 } else { 1.0 };
+        if let Some(mat) = materials.get_mut(&mat_h.0) {
+            mat.params.uv_rect = strip_uv_rect(frame_idx, 4);
+        }
     }
     if let Ok(mut st) = shadow_q.get_single_mut() {
         st.translation.x = game.player_pos.x;
-        st.translation.y = game.player_pos.y - 26.0;
-        st.translation.z = z_depth - 0.05;
+        st.translation.y = game.player_pos.y - 2.0;
+        st.translation.z = 2.0;
     }
 
+    // Smooth camera follow clamped tightly inside 1152x640 world so ZERO dark borders show on 20:9 phones
     if let Ok(mut cam_t) = cam_q.get_single_mut() {
-        let target_x = game.player_pos.x.clamp(-140.0, 140.0);
-        let target_y = game.player_pos.y.clamp(-88.0, 88.0);
+        let target_x = game.player_pos.x.clamp(-175.0, 175.0);
+        let target_y = game.player_pos.y.clamp(-135.0, 135.0);
         cam_t.translation.x = cam_t.translation.x.lerp(target_x, (dt * 7.5).min(1.0));
         cam_t.translation.y = cam_t.translation.y.lerp(target_y, (dt * 7.5).min(1.0));
     }
@@ -1008,13 +1576,45 @@ fn update_overworld_hud(
     game: Res<GameData>,
     assets: Res<StudioAssets>,
     mut portrait_q: Query<&mut ImageNode, With<HudPortraitImg>>,
-    mut name_q: Query<&mut Text, (With<HudNameText>, Without<HudWicksBadgeText>, Without<DialogueSpeakerText>, Without<DialogueBodyText>)>,
+    mut name_q: Query<
+        &mut Text,
+        (
+            With<HudNameText>,
+            Without<HudWicksBadgeText>,
+            Without<DialogueSpeakerText>,
+            Without<DialogueBodyText>,
+        ),
+    >,
     mut hp_q: Query<&mut Node, (With<HudHpFill>, Without<HudWickFill>)>,
     mut wick_q: Query<&mut Node, (With<HudWickFill>, Without<HudHpFill>)>,
-    mut badge_q: Query<&mut Text, (With<HudWicksBadgeText>, Without<HudNameText>, Without<DialogueSpeakerText>, Without<DialogueBodyText>)>,
+    mut badge_q: Query<
+        &mut Text,
+        (
+            With<HudWicksBadgeText>,
+            Without<HudNameText>,
+            Without<DialogueSpeakerText>,
+            Without<DialogueBodyText>,
+        ),
+    >,
     mut dlg_box_q: Query<&mut Visibility, With<DialogueBoxRoot>>,
-    mut dlg_spk_q: Query<&mut Text, (With<DialogueSpeakerText>, Without<HudNameText>, Without<HudWicksBadgeText>, Without<DialogueBodyText>)>,
-    mut dlg_body_q: Query<&mut Text, (With<DialogueBodyText>, Without<HudNameText>, Without<HudWicksBadgeText>, Without<DialogueSpeakerText>)>,
+    mut dlg_spk_q: Query<
+        &mut Text,
+        (
+            With<DialogueSpeakerText>,
+            Without<HudNameText>,
+            Without<HudWicksBadgeText>,
+            Without<DialogueBodyText>,
+        ),
+    >,
+    mut dlg_body_q: Query<
+        &mut Text,
+        (
+            With<DialogueBodyText>,
+            Without<HudNameText>,
+            Without<HudWicksBadgeText>,
+            Without<DialogueSpeakerText>,
+        ),
+    >,
 ) {
     let lead = game.lead();
     let sp = lead.species();
@@ -1023,7 +1623,7 @@ fn update_overworld_hud(
         img.image = assets.portraits[lead.species_id.min(5)].clone();
     }
     if let Ok(mut txt) = name_q.get_single_mut() {
-        **txt = format!("{}  Lv.{}  •  {}", sp.name, lead.level, sp.element.name());
+        **txt = format!("{}  Lv.{}  |  {}", sp.name, lead.level, sp.element.name());
     }
     if let Ok(mut hp_node) = hp_q.get_single_mut() {
         let pct = (lead.hp as f32 / lead.max_hp.max(1) as f32 * 100.0).clamp(0.0, 100.0);
@@ -1034,7 +1634,7 @@ fn update_overworld_hud(
         wick_node.width = Val::Percent(pct);
     }
     if let Ok(mut btxt) = badge_q.get_single_mut() {
-        **btxt = format!("Soul Wicks: {}  •  Spirits: {}", game.wicks, game.party.len());
+        **btxt = format!("Soul Wicks: {}  |  Spirits: {}", game.wicks, game.party.len());
     }
 
     if let Ok(mut vis) = dlg_box_q.get_single_mut() {
@@ -1052,6 +1652,7 @@ fn update_overworld_hud(
     }
 }
 
+// ── WORLD SHADERS & MULTI-FRAME SPRITE ANIMATIONS ────────────────────────────
 fn update_world_shaders_and_animations(
     time: Res<Time>,
     state: Res<State<GameScreen>>,
@@ -1061,19 +1662,19 @@ fn update_world_shaders_and_animations(
     let t = time.elapsed_secs();
     let in_battle = *state.get() == GameScreen::Battle;
     let lead_color = game.lead().species().element.lantern_rgb();
-    let l_rad = 215.0 + game.lantern_pulse * 95.0;
+    let l_rad = 225.0 + game.lantern_pulse * 95.0;
 
     for (_, mat) in materials.iter_mut() {
         if mat.params.beacon_pos_time.w < 0.5 && !in_battle {
             mat.params.lantern_pos_radius = Vec4::new(
                 game.player_pos.x,
-                game.player_pos.y + 8.0,
+                game.player_pos.y + 22.0,
                 l_rad,
                 game.lantern_pulse,
             );
             mat.params.lantern_color_ambient =
-                Vec4::new(lead_color[0], lead_color[1], lead_color[2], 1.38);
-            mat.params.beacon_pos_time = Vec4::new(BEACON_POS.x, BEACON_POS.y, t, 0.0);
+                Vec4::new(lead_color[0], lead_color[1], lead_color[2], 1.18);
+            mat.params.beacon_pos_time = Vec4::new(BEACON_POS.x, BEACON_POS.y + 34.0, t, 0.0);
         } else if mat.params.beacon_pos_time.w > 0.5 {
             mat.params.beacon_pos_time.z = t;
             mat.params.lantern_color_ambient =
@@ -1082,16 +1683,40 @@ fn update_world_shaders_and_animations(
     }
 }
 
-fn animate_fireflies(time: Res<Time>, mut q: Query<(&FireflyParticle, &mut Transform, &mut Sprite)>) {
+fn animate_sprite_strips(
+    time: Res<Time>,
+    q: Query<(&AnimatedStrip, &MeshMaterial2d<LanternWorldMaterial>)>,
+    mut materials: ResMut<Assets<LanternWorldMaterial>>,
+) {
     let t = time.elapsed_secs();
-    for (ff, mut tr, mut sp) in &mut q {
-        tr.translation.x = ff.base.x + (t * ff.speed + ff.phase).sin() * 14.0;
-        tr.translation.y = ff.base.y + (t * ff.speed * 1.3 + ff.phase).cos() * 10.0;
-        let alpha = 0.30 + ((t * 2.4 + ff.phase).sin() * 0.5 + 0.5) * 0.65;
-        sp.color = Color::srgba(1.0, 0.92, 0.48, alpha);
+    for (strip, mat_h) in &q {
+        let frame = ((t * strip.fps + strip.phase) as usize) % strip.frames.max(1);
+        if let Some(mat) = materials.get_mut(&mat_h.0) {
+            mat.params.uv_rect = strip_uv_rect(frame, strip.frames);
+        }
     }
 }
 
+fn animate_npcs_and_wisps(
+    time: Res<Time>,
+    mut npc_q: Query<(&NpcIdleAnim, &mut Transform), Without<WispParticle>>,
+    mut wisp_q: Query<(&WispParticle, &mut Transform), Without<NpcIdleAnim>>,
+) {
+    let t = time.elapsed_secs();
+    for (npc, mut tr) in &mut npc_q {
+        let breath = (t * 2.1 + npc.phase).sin();
+        tr.translation.y = npc.base_y + breath * 1.1;
+        tr.scale.y = 1.0 + breath * 0.018;
+    }
+    for (wisp, mut tr) in &mut wisp_q {
+        tr.translation.x = wisp.base.x + (t * wisp.speed + wisp.phase).sin() * 18.0;
+        tr.translation.y = wisp.base.y + (t * wisp.speed * 1.25 + wisp.phase).cos() * 12.0;
+        let pulse = 0.85 + ((t * 3.0 + wisp.phase).sin() * 0.5 + 0.5) * 0.30;
+        tr.scale = Vec3::splat(pulse);
+    }
+}
+
+// ── ATMOSPHERIC SHRINE BATTLE SCENE ──────────────────────────────────────────
 fn spawn_battle_scene(
     mut commands: Commands,
     assets: Res<StudioAssets>,
@@ -1110,7 +1735,7 @@ fn spawn_battle_scene(
         cam_t.translation.y = 0.0;
     }
 
-    let arena_mesh = meshes.add(Rectangle::new(WORLD_W, WORLD_H));
+    let arena_mesh = meshes.add(Rectangle::new(960.0, 540.0));
     let arena_mat = materials.add(LanternWorldMaterial {
         params: LanternUniforms {
             lantern_pos_radius: Vec4::new(0.0, 0.0, 260.0, 0.35),
@@ -1127,7 +1752,7 @@ fn spawn_battle_scene(
         BattleRoot,
         Mesh2d(arena_mesh),
         MeshMaterial2d(arena_mat),
-        Transform::from_xyz(0.0, 0.0, 28.0),
+        Transform::from_xyz(0.0, 0.0, 35.0),
     ));
 
     let sprite_mesh = meshes.add(Rectangle::new(124.0, 124.0));
@@ -1149,7 +1774,7 @@ fn spawn_battle_scene(
         BattlePlayerSprite,
         Mesh2d(sprite_mesh.clone()),
         MeshMaterial2d(p_mat),
-        Transform::from_xyz(-135.0, -24.0, 32.0),
+        Transform::from_xyz(-135.0, -24.0, 38.0),
     ));
 
     let e_mat = materials.add(LanternWorldMaterial {
@@ -1169,7 +1794,7 @@ fn spawn_battle_scene(
         BattleEnemySprite,
         Mesh2d(sprite_mesh),
         MeshMaterial2d(e_mat),
-        Transform::from_xyz(135.0, 22.0, 32.0).with_scale(Vec3::new(-1.0, 1.0, 1.0)),
+        Transform::from_xyz(135.0, 22.0, 38.0).with_scale(Vec3::new(-1.0, 1.0, 1.0)),
     ));
 
     commands
@@ -1347,10 +1972,41 @@ fn handle_battle_buttons(
     mut interaction_q: Query<(&Interaction, &BattleButtonKind), Changed<Interaction>>,
     mut game: ResMut<GameData>,
     mut next_state: ResMut<NextState<GameScreen>>,
-    mut p_hud_q: Query<&mut Text, (With<BattlePlayerHudText>, Without<BattleEnemyHudText>, Without<BattleLogText>, Without<BattleButtonLabel>)>,
-    mut e_hud_q: Query<&mut Text, (With<BattleEnemyHudText>, Without<BattlePlayerHudText>, Without<BattleLogText>, Without<BattleButtonLabel>)>,
-    mut log_q: Query<&mut Text, (With<BattleLogText>, Without<BattlePlayerHudText>, Without<BattleEnemyHudText>, Without<BattleButtonLabel>)>,
-    mut lbl_q: Query<(&BattleButtonLabel, &mut Text), (Without<BattlePlayerHudText>, Without<BattleEnemyHudText>, Without<BattleLogText>)>,
+    mut p_hud_q: Query<
+        &mut Text,
+        (
+            With<BattlePlayerHudText>,
+            Without<BattleEnemyHudText>,
+            Without<BattleLogText>,
+            Without<BattleButtonLabel>,
+        ),
+    >,
+    mut e_hud_q: Query<
+        &mut Text,
+        (
+            With<BattleEnemyHudText>,
+            Without<BattlePlayerHudText>,
+            Without<BattleLogText>,
+            Without<BattleButtonLabel>,
+        ),
+    >,
+    mut log_q: Query<
+        &mut Text,
+        (
+            With<BattleLogText>,
+            Without<BattlePlayerHudText>,
+            Without<BattleEnemyHudText>,
+            Without<BattleButtonLabel>,
+        ),
+    >,
+    mut lbl_q: Query<
+        (&BattleButtonLabel, &mut Text),
+        (
+            Without<BattlePlayerHudText>,
+            Without<BattleEnemyHudText>,
+            Without<BattleLogText>,
+        ),
+    >,
 ) {
     let mut clicked = None;
     for (interaction, kind) in &mut interaction_q {
@@ -1378,7 +2034,7 @@ fn handle_battle_buttons(
                 for k in &mut game.party {
                     k.heal_full();
                 }
-                game.player_pos = Vec2::new(-18.0, -16.0);
+                game.player_pos = PLAYER_SPAWN;
             }
         }
         next_state.set(GameScreen::Overworld);
@@ -1451,8 +2107,14 @@ fn handle_battle_buttons(
 fn animate_battle_sprites(
     time: Res<Time>,
     mut game: ResMut<GameData>,
-    mut p_q: Query<(&MeshMaterial2d<LanternWorldMaterial>, &mut Transform), (With<BattlePlayerSprite>, Without<BattleEnemySprite>)>,
-    mut e_q: Query<(&MeshMaterial2d<LanternWorldMaterial>, &mut Transform), (With<BattleEnemySprite>, Without<BattlePlayerSprite>)>,
+    mut p_q: Query<
+        (&MeshMaterial2d<LanternWorldMaterial>, &mut Transform),
+        (With<BattlePlayerSprite>, Without<BattleEnemySprite>),
+    >,
+    mut e_q: Query<
+        (&MeshMaterial2d<LanternWorldMaterial>, &mut Transform),
+        (With<BattleEnemySprite>, Without<BattlePlayerSprite>),
+    >,
     mut materials: ResMut<Assets<LanternWorldMaterial>>,
 ) {
     let dt = time.delta_secs();
@@ -1463,16 +2125,20 @@ fn animate_battle_sprites(
     game.bind_swirl = (game.bind_swirl - dt * 1.4).max(0.0);
 
     if let Ok((mat_h, mut tr)) = p_q.get_single_mut() {
-        tr.translation.y = -24.0 + (t * 2.8).sin() * 5.0;
-        tr.translation.x = -135.0 + game.enemy_flash * 16.0;
+        let breath = (t * 2.8).sin();
+        tr.translation.y = -24.0 + breath * 5.0;
+        tr.translation.x = -135.0 + game.enemy_flash * 20.0;
+        tr.scale = Vec3::new(1.0 + breath * 0.025, 1.0 - breath * 0.02, 1.0);
         if let Some(mat) = materials.get_mut(&mat_h.0) {
             mat.params.flags_fx.z = game.player_flash;
         }
     }
 
     if let Ok((mat_h, mut tr)) = e_q.get_single_mut() {
-        tr.translation.y = 22.0 + (t * 3.1 + 1.2).sin() * 6.0;
-        tr.translation.x = 135.0 - game.player_flash * 16.0;
+        let breath = (t * 3.1 + 1.2).sin();
+        tr.translation.y = 22.0 + breath * 6.0;
+        tr.translation.x = 135.0 - game.player_flash * 20.0;
+        tr.scale = Vec3::new(-(1.0 + breath * 0.025), 1.0 - breath * 0.02, 1.0);
         if let Some(mat) = materials.get_mut(&mat_h.0) {
             mat.params.flags_fx.z = game.enemy_flash;
             mat.params.flags_fx.w = game.bind_swirl;
@@ -1491,9 +2157,29 @@ mod tests {
         let studio = StudioAssets::from_world(&mut world);
         let images = world.resource::<Assets<Image>>();
         let handles = [
-            &studio.map_albedo,
-            &studio.map_normal,
-            &studio.map_emissive,
+            &studio.flat_normal,
+            &studio.black_emissive,
+            &studio.tile_grass,
+            &studio.tile_cobble,
+            &studio.tile_dirt,
+            &studio.tile_water,
+            &studio.prop_cottage,
+            &studio.prop_cottage_emissive,
+            &studio.prop_oak_tree,
+            &studio.prop_pine_tree,
+            &studio.prop_bridge,
+            &studio.prop_bench,
+            &studio.prop_boulder,
+            &studio.prop_fence,
+            &studio.shadow_oval,
+            &studio.anim_brazier,
+            &studio.anim_brazier_emissive,
+            &studio.anim_reeds,
+            &studio.anim_lamppost,
+            &studio.anim_lamppost_emissive,
+            &studio.anim_wisp,
+            &studio.anim_rowan,
+            &studio.anim_rowan_emissive,
             &studio.arena_albedo,
             &studio.arena_normal,
             &studio.arena_emissive,
@@ -1521,5 +2207,22 @@ mod tests {
             assert!(img.width() > 0 && img.height() > 0, "image {idx} has zero dimensions");
             assert!(!img.data.is_empty(), "image {idx} has empty pixel buffer");
         }
+    }
+
+    #[test]
+    fn modular_collisions_are_accurate() {
+        let colliders = build_world_colliders();
+        // Spawn point must be walkable
+        assert!(!is_blocked_world_pos(PLAYER_SPAWN, &colliders));
+        // Beacon Brazier stone pedestal must block Rowan
+        assert!(is_blocked_world_pos(BEACON_POS, &colliders));
+        // Cottage foundation must block Rowan
+        assert!(is_blocked_world_pos(Vec2::new(-270.0, 112.0), &colliders));
+        // Behind cottage roof peak must be walkable (Y-sorted behind roof!)
+        assert!(!is_blocked_world_pos(Vec2::new(-270.0, 175.0), &colliders));
+        // Pond water must block Rowan
+        assert!(is_blocked_world_pos(Vec2::new(260.0, -100.0), &colliders));
+        // Wooden footbridge deck across the pond must be walkable!
+        assert!(!is_blocked_world_pos(Vec2::new(260.0, -160.0), &colliders));
     }
 }

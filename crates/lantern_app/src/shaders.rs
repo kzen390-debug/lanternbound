@@ -34,89 +34,92 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     let time = u.beacon_pos_time.z;
     var local_uv = mesh.uv;
 
-    // Foliage wind-sway displacement (strongest at top of tile, anchored at bottom)
+    // Gentle tree/foliage canopy wind-sway (anchored firmly at bottom trunk/roots)
     if (u.flags_fx.y > 0.5) {
         let sway_factor = clamp(1.0 - local_uv.y, 0.0, 1.0);
-        let wave = sin(time * 3.1 + mesh.world_position.x * 0.09 + mesh.world_position.y * 0.05) * 0.055 * sway_factor;
-        local_uv.x = clamp(local_uv.x + wave, 0.01, 0.99);
+        let sway_sq = sway_factor * sway_factor;
+        let wave = sin(time * 2.2 + mesh.world_position.x * 0.015 + mesh.world_position.y * 0.01) * 0.028 * sway_sq;
+        local_uv.x = clamp(local_uv.x + wave, 0.005, 0.995);
     }
 
-    // Planar water ripple distortion
+    // Smooth moonlit pond water ripple distortion
     if (u.flags_fx.x > 0.5) {
-        let r1 = sin(local_uv.y * 18.0 + time * 3.4 + mesh.world_position.x * 0.07) * 0.025;
-        let r2 = cos(local_uv.x * 14.0 - time * 2.6 + mesh.world_position.y * 0.07) * 0.015;
-        local_uv = clamp(local_uv + vec2<f32>(r1, r2), vec2<f32>(0.01), vec2<f32>(0.99));
+        let r1 = sin(local_uv.y * 12.0 + time * 2.4 + mesh.world_position.x * 0.04) * 0.014;
+        let r2 = cos(local_uv.x * 10.0 - time * 1.9 + mesh.world_position.y * 0.04) * 0.010;
+        local_uv = fract(local_uv + vec2<f32>(r1, r2));
     }
 
     // Binding capture vortex swirl in battle
     if (u.flags_fx.w > 0.01) {
         let centered = local_uv - vec2<f32>(0.5, 0.5);
         let dist = length(centered);
-        let angle = u.flags_fx.w * 5.0 * (1.0 - dist);
+        let angle = u.flags_fx.w * 4.5 * (1.0 - dist);
         let c = cos(angle);
         let s = sin(angle);
         let rot = vec2<f32>(centered.x * c - centered.y * s, centered.x * s + centered.y * c);
-        local_uv = rot * (1.0 + u.flags_fx.w * 0.35) + vec2<f32>(0.5, 0.5);
+        local_uv = clamp(rot * (1.0 + u.flags_fx.w * 0.30) + vec2<f32>(0.5, 0.5), vec2<f32>(0.0), vec2<f32>(1.0));
     }
 
     let atlas_uv = u.uv_rect.xy + local_uv * u.uv_rect.zw;
     let albedo = textureSample(albedo_tex, albedo_samp, atlas_uv);
-    if (albedo.a < 0.05) {
+    if (albedo.a < 0.06) {
         discard;
     }
 
     let norm_sample = textureSample(normal_tex, normal_samp, atlas_uv);
-    let normal = normalize(norm_sample.rgb * 2.0 - vec3<f32>(1.0, 1.0, 1.0));
+    let raw_n = norm_sample.rgb * 2.0 - vec3<f32>(1.0, 1.0, 1.0);
+    let n_len = max(length(raw_n), 0.001);
+    let normal = raw_n / n_len;
     let emissive = textureSample(emissive_tex, emissive_samp, atlas_uv);
 
     var final_rgb = albedo.rgb;
 
     if (u.beacon_pos_time.w > 0.5) {
-        // Battle studio lighting: warm rim + crisp normal shading
-        let key_dir = normalize(vec3<f32>(-0.35, 0.55, 0.76));
-        let ndotl = max(dot(normal, key_dir), 0.35);
-        let rim = pow(clamp(1.0 - normal.z, 0.0, 1.0), 1.6) * 0.35;
-        final_rgb = albedo.rgb * (0.62 + ndotl * 0.55) + u.lantern_color_ambient.rgb * rim;
-        final_rgb += emissive.rgb * (0.95 + sin(time * 5.0) * 0.25);
+        // Battle studio lighting: clean warm rim + crisp shading
+        let key_dir = normalize(vec3<f32>(-0.32, 0.52, 0.79));
+        let ndotl = max(dot(normal, key_dir), 0.45);
+        let rim = pow(clamp(1.0 - normal.z, 0.0, 1.0), 1.8) * 0.25;
+        final_rgb = albedo.rgb * (0.68 + ndotl * 0.42) + u.lantern_color_ambient.rgb * rim;
+        final_rgb += emissive.rgb * (0.55 + sin(time * 3.5) * 0.12);
     } else {
-        // Overworld 2D Normal-Mapped Dynamic Soul-Lantern + Oakhaven Beacon Lighting
+        // Overworld dynamic Soul-Lantern + Oakhaven Beacon firelight
         let world_xy = mesh.world_position.xy;
-        let flicker = 1.0 + sin(time * 7.5) * 0.045 + cos(time * 13.0) * 0.025;
+        let flicker = 1.0 + sin(time * 5.2) * 0.03 + cos(time * 9.1) * 0.018;
 
         // Light 1: Rowan's Soul-Lantern
-        let l_vec = vec3<f32>(u.lantern_pos_radius.xy - world_xy, 38.0);
+        let l_vec = vec3<f32>(u.lantern_pos_radius.xy - world_xy, 46.0);
         let l_dist = length(l_vec.xy);
         let l_rad = u.lantern_pos_radius.z * flicker;
         let l_atten = clamp(1.0 - (l_dist / max(l_rad, 1.0)), 0.0, 1.0);
         let l_smooth = l_atten * l_atten * (3.0 - 2.0 * l_atten);
         let l_dir = normalize(l_vec);
-        let l_ndotl = max(dot(normal, l_dir), 0.22);
-        let lantern_contrib = u.lantern_color_ambient.rgb * l_smooth * l_ndotl * (1.35 + u.lantern_pos_radius.w * 0.75);
+        let l_ndotl = max(dot(normal, l_dir), 0.45);
+        let lantern_contrib = u.lantern_color_ambient.rgb * l_smooth * l_ndotl * (0.85 + u.lantern_pos_radius.w * 0.45);
 
-        // Light 2: Oakhaven Beacon Shrine
-        let b_vec = vec3<f32>(u.beacon_pos_time.xy - world_xy, 42.0);
+        // Light 2: Central Oakhaven Beacon Brazier
+        let b_vec = vec3<f32>(u.beacon_pos_time.xy - world_xy, 48.0);
         let b_dist = length(b_vec.xy);
-        let b_atten = clamp(1.0 - (b_dist / (155.0 * flicker)), 0.0, 1.0);
+        let b_atten = clamp(1.0 - (b_dist / (185.0 * flicker)), 0.0, 1.0);
         let b_smooth = b_atten * b_atten;
         let b_dir = normalize(b_vec);
-        let b_ndotl = max(dot(normal, b_dir), 0.25);
-        let beacon_contrib = vec3<f32>(1.0, 0.72, 0.34) * b_smooth * b_ndotl * 1.15;
+        let b_ndotl = max(dot(normal, b_dir), 0.45);
+        let beacon_contrib = vec3<f32>(1.0, 0.74, 0.36) * b_smooth * b_ndotl * 0.85;
 
-        // Twilight ambient base (rich cool indigo-teal shadow)
+        // Balanced twilight ambient base (clear, rich, never muddy or overblown)
         let amb_level = u.lantern_color_ambient.w;
-        let ambient = vec3<f32>(0.34, 0.39, 0.54) * amb_level;
+        let ambient = vec3<f32>(0.48, 0.53, 0.66) * amb_level;
 
         final_rgb = albedo.rgb * (ambient + lantern_contrib + beacon_contrib);
 
-        // Water specular reflection from Soul-Lantern
+        // Smooth moonlit water specular shimmer
         if (u.flags_fx.x > 0.5) {
-            let shimmer = sin(world_xy.x * 0.35 + time * 4.5) * cos(world_xy.y * 0.28 - time * 3.2);
-            let spec = smoothstep(0.45, 0.95, shimmer) * (0.18 + l_smooth * 0.55);
-            final_rgb += mix(vec3<f32>(0.45, 0.88, 0.96), u.lantern_color_ambient.rgb, l_smooth) * spec;
+            let shimmer = sin(world_xy.x * 0.16 + time * 2.8) * cos(world_xy.y * 0.14 - time * 2.1);
+            let spec = smoothstep(0.58, 0.96, shimmer) * (0.14 + l_smooth * 0.28);
+            final_rgb += mix(vec3<f32>(0.52, 0.86, 0.96), u.lantern_color_ambient.rgb, l_smooth) * spec;
         }
 
-        // Emissive HDR-like glow (windows, Soul-Lantern core, Beacon flame, Dusk Runes)
-        let pulse_glow = 1.25 + u.lantern_pos_radius.w * 0.95 + sin(time * 4.2) * 0.15;
+        // Smooth, clamped emissive glow (fire, lantern core, cottage window)
+        let pulse_glow = 0.65 + u.lantern_pos_radius.w * 0.35 + sin(time * 4.0) * 0.08;
         final_rgb += emissive.rgb * pulse_glow;
     }
 
@@ -125,9 +128,11 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
         final_rgb = mix(final_rgb, vec3<f32>(1.0, 0.97, 0.88), u.flags_fx.z);
     }
     if (u.flags_fx.w > 0.01) {
-        final_rgb = mix(final_rgb, vec3<f32>(1.0, 0.82, 0.32), u.flags_fx.w * 0.75);
+        final_rgb = mix(final_rgb, vec3<f32>(1.0, 0.82, 0.32), u.flags_fx.w * 0.70);
     }
 
+    // Clamp to strict [0, 1] SDR range so mobile GPUs NEVER produce HDR wrap/flicker artifacts
+    final_rgb = clamp(final_rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     return vec4<f32>(final_rgb, albedo.a);
 }
 "#;
