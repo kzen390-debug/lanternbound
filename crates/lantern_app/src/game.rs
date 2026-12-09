@@ -889,8 +889,8 @@ fn update_overworld_movement_and_events(
                     1 => 2,
                     _ => 0,
                 };
-                let foe = KindredInstance::new(foe_id, 5);
-                game.battle = Some(BattleState::new(foe, true));
+                let seed = game.rng_counter.wrapping_add(17);
+                game.battle = Some(BattleState::new(foe_id, 5, true, seed));
                 next_state.set(GameScreen::Battle);
             }
             return;
@@ -898,7 +898,7 @@ fn update_overworld_movement_and_events(
 
         if game.player_pos.distance(BEACON_POS) < 76.0 {
             for k in &mut game.party {
-                k.full_heal();
+                k.heal_full();
             }
             game.wicks = game.wicks.max(6);
             game.lantern_pulse = 1.0;
@@ -915,7 +915,7 @@ fn update_overworld_movement_and_events(
                 let npc = &NPCS[wnpc.core_npc_idx];
                 if npc.heals_party {
                     for k in &mut game.party {
-                        k.full_heal();
+                        k.heal_full();
                     }
                     game.wicks = game.wicks.max(6);
                     game.lantern_pulse = 1.0;
@@ -966,7 +966,7 @@ fn update_overworld_movement_and_events(
                     let wild_pool = [3usize, 4, 5, 1, 2];
                     let sp = wild_pool[(game.rng_counter as usize / 7) % wild_pool.len()];
                     let lv = 4 + ((game.rng_counter % 3) as u8);
-                    game.battle = Some(BattleState::new(KindredInstance::new(sp, lv), false));
+                    game.battle = Some(BattleState::new(sp, lv, false, game.rng_counter));
                     next_state.set(GameScreen::Battle);
                     return;
                 }
@@ -1029,7 +1029,7 @@ fn update_overworld_hud(
         hp_node.width = Val::Percent(pct);
     }
     if let Ok(mut wick_node) = wick_q.get_single_mut() {
-        let pct = (lead.wick as f32 / 100.0 * 100.0).clamp(0.0, 100.0);
+        let pct = (game.wicks as f32 / 6.0 * 100.0).clamp(0.0, 100.0);
         wick_node.width = Val::Percent(pct);
     }
     if let Ok(mut btxt) = badge_q.get_single_mut() {
@@ -1203,12 +1203,12 @@ fn spawn_battle_scene(
                     b.spawn((
                         BattlePlayerHudText,
                         Text::new(format!(
-                            "{} Lv.{}  HP {}/{}  Wick {}%",
+                            "{} Lv.{}  HP {}/{}  Wick {}/5",
                             lead.species().name,
                             lead.level,
                             lead.hp,
                             lead.max_hp,
-                            lead.wick
+                            battle.player_wick
                         )),
                         TextFont {
                             font_size: 14.0,
@@ -1282,13 +1282,13 @@ fn spawn_battle_scene(
                         spawn_battle_btn(
                             row,
                             BattleButtonKind::Signature,
-                            format!("{} (30 Wick)", lead.species().signature_move),
+                            format!("{} (2 Wick)", lead.species().signature.name),
                             Color::srgb(0.68, 0.24, 0.16),
                         );
                         spawn_battle_btn(
                             row,
                             BattleButtonKind::Basic,
-                            format!("{} (+10 Wick)", lead.species().basic_move),
+                            format!("{} (0 Wick)", lead.species().basic.name),
                             Color::srgb(0.18, 0.42, 0.56),
                         );
                         spawn_battle_btn(
@@ -1300,7 +1300,7 @@ fn spawn_battle_scene(
                         spawn_battle_btn(
                             row,
                             BattleButtonKind::FocusOrExit,
-                            "Focus (+35 Wick)".to_string(),
+                            "Focus (+2 Wick)".to_string(),
                             Color::srgb(0.22, 0.46, 0.30),
                         );
                     });
@@ -1371,11 +1371,11 @@ fn handle_battle_buttons(
         if let Some(battle) = game.battle.take() {
             if battle.outcome == BattleOutcome::Bound && game.party.len() < 6 {
                 let mut caught = battle.enemy;
-                caught.full_heal();
+                caught.heal_full();
                 game.party.push(caught);
             } else if battle.outcome == BattleOutcome::Defeat {
                 for k in &mut game.party {
-                    k.full_heal();
+                    k.heal_full();
                 }
                 game.player_pos = Vec2::new(-18.0, -16.0);
             }
@@ -1385,39 +1385,36 @@ fn handle_battle_buttons(
     }
 
     let action = match kind {
-        BattleButtonKind::Signature => BattleAction::SignatureStrike,
-        BattleButtonKind::Basic => BattleAction::BasicStrike,
-        BattleButtonKind::Bind => BattleAction::BindWick,
-        BattleButtonKind::FocusOrExit => BattleAction::FocusLantern,
+        BattleButtonKind::Signature => BattleAction::Signature,
+        BattleButtonKind::Basic => BattleAction::Basic,
+        BattleButtonKind::Bind => BattleAction::Bind,
+        BattleButtonKind::FocusOrExit => BattleAction::Focus,
     };
-
-    let rng_seed = game.rng_counter.wrapping_mul(1103515245).wrapping_add(12345);
-    game.rng_counter = rng_seed;
 
     let mut wicks = game.wicks;
     let lead_idx = game.lead_idx.min(game.party.len().saturating_sub(1));
     let mut lead = game.party[lead_idx].clone();
 
     if let Some(battle) = &mut game.battle {
-        let (hit_enemy, hit_player, bound_ok) = battle.execute_turn(&mut lead, &mut wicks, action, rng_seed);
+        let (hit_enemy, hit_player, bound_ok) = battle.execute_turn(&mut lead, &mut wicks, action);
         if hit_enemy {
             game.enemy_flash = 1.0;
         }
         if hit_player {
             game.player_flash = 1.0;
         }
-        if bound_ok || matches!(action, BattleAction::BindWick) {
+        if bound_ok || matches!(action, BattleAction::Bind) {
             game.bind_swirl = 1.0;
         }
 
         if let Ok(mut t) = p_hud_q.get_single_mut() {
             **t = format!(
-                "{} Lv.{}  HP {}/{}  Wick {}%",
+                "{} Lv.{}  HP {}/{}  Wick {}/5",
                 lead.species().name,
                 lead.level,
                 lead.hp,
                 lead.max_hp,
-                lead.wick
+                battle.player_wick
             );
         }
         if let Ok(mut t) = e_hud_q.get_single_mut() {
