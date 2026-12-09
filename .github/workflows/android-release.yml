@@ -1,0 +1,100 @@
+name: Build & Release Lanternbound Android APK
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ "v*" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate Kestrel-48 pixel art, normal maps, emissive maps & launcher icon
+        run: |
+          python3 -m pip install --quiet pillow numpy
+          python3 tools/generate_assets.py
+          mkdir -p android/app/src/main/res/mipmap-xxxhdpi
+          cp assets/launcher_icon.png android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+          ls -lh assets/ android/app/src/main/res/mipmap-xxxhdpi/
+
+      - name: Setup Rust stable + Android arm64 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Rust Cargo Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run pure-Rust RPG core unit tests
+        run: cargo test -p lantern_core --verbose
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@cargo-ndk
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Locate Android NDK and build Rust arm64 library
+        run: |
+          NDK_DIR=$(ls -d "$ANDROID_HOME/ndk/"* 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$NDK_DIR" ]; then
+            yes | sdkmanager --install "ndk;27.2.12479018"
+            NDK_DIR="$ANDROID_HOME/ndk/27.2.12479018"
+          fi
+          echo "Using ANDROID_NDK_HOME=$NDK_DIR"
+          export ANDROID_NDK_HOME="$NDK_DIR"
+          mkdir -p android/app/src/main/jniLibs
+          cargo ndk -t arm64-v8a -P 26 -o android/app/src/main/jniLibs build -p lantern_app --release
+          LIBCPP=$(find "$NDK_DIR" -name "libc++_shared.so" | grep "aarch64-linux-android" | head -n 1 || true)
+          if [ -n "$LIBCPP" ]; then
+            cp "$LIBCPP" android/app/src/main/jniLibs/arm64-v8a/
+          fi
+          ls -lh android/app/src/main/jniLibs/arm64-v8a/
+
+      - name: Setup Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Build Signed Release APK
+        working-directory: android
+        run: gradle assembleRelease --no-daemon
+
+      - name: Prepare Release APK Artifact
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk Lanternbound-v0.1.0-preview-arm64.apk
+          ls -lh Lanternbound-v0.1.0-preview-arm64.apk
+
+      - name: Upload APK Workflow Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lanternbound-v0.1.0-preview-arm64
+          path: Lanternbound-v0.1.0-preview-arm64.apk
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.0-preview
+          name: "Lanternbound v0.1.0-preview (Android APK)"
+          body: |
+            ### Lanternbound — Rust 2D Pixel-Art Fantasy RPG Preview (Android arm64 APK)
+            - **Engine**: Rust + Bevy 0.15 (`android-native-activity`, Vulkan + GLES3 fallback)
+            - **High-Shader 2D Pixel Art (WGSL)**: Real-time 2D normal-mapped dynamic Soul-Lantern & Beacon lighting, animated water ripples & specular reflections, wind-swaying tall reeds, emissive glow masks, hit-stop flashes, and golden Wick-binding vortex swirl.
+            - **Real Custom Assets**: Handcrafted Kestrel-48 palette 16×16 Oakhaven Fen tileset, 4-direction animated Rowan sprite, Master Tamsin / Rival Maren / Keeper Bram NPCs, and 6 animated 48×48 Kindreds (**Cinderkit**, **Dewnewt**, **Mossling**, **Gloomling**, **Galewren**, **Sparkcog**) with generated tangent-space normal maps & emissive maps.
+            - **Playable Preview Features**: Starter selection, Oakhaven Fen exploration, NPC story dialogues & healing, Rival Maren battle, wild Kindred encounters in tall reeds, 8-element Resonance Wheel, Wick Gauge stamina system, Resonant Wick catching, and Soul-Lantern `L` pulse/lead-switching.
+          files: Lanternbound-v0.1.0-preview-arm64.apk
+          prerelease: true
+          make_latest: true
