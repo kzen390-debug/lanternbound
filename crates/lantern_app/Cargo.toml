@@ -28,3 +28,6 @@ bevy = { version = "0.15.3", default-features = false, features = [
     "default_font",
     "multi_threaded",
 ] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+bevy = { version = "0.15.3", default-features = false, features = ["x11"] }
