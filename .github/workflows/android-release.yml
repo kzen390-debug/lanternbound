@@ -18,8 +18,9 @@ jobs:
 
       - name: Generate Kestrel-48 pixel art, normal maps, emissive maps & launcher icon
         run: |
-          python3 -m pip install --quiet pillow numpy
-          python3 tools/generate_assets.py
+          python3 -m venv .asset-venv
+          .asset-venv/bin/pip install --quiet pillow numpy
+          .asset-venv/bin/python tools/generate_assets.py
           mkdir -p android/app/src/main/res/mipmap-xxxhdpi
           cp assets/launcher_icon.png android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
           ls -lh assets/ android/app/src/main/res/mipmap-xxxhdpi/
@@ -36,7 +37,7 @@ jobs:
         run: cargo test -p lantern_core --verbose
 
       - name: Install cargo-ndk
-        uses: taiki-e/install-action@cargo-ndk
+        run: cargo install cargo-ndk --locked
 
       - name: Setup Java 17
         uses: actions/setup-java@v4
