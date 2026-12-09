@@ -88,26 +88,26 @@ jobs:
 
       - name: Prepare Release APK Artifact
         run: |
-          cp android/app/build/outputs/apk/release/app-release.apk Lanternbound-v0.2.0-preview-arm64.apk
-          ls -lh Lanternbound-v0.2.0-preview-arm64.apk
+          cp android/app/build/outputs/apk/release/app-release.apk Lanternbound-v0.2.1-preview-arm64.apk
+          ls -lh Lanternbound-v0.2.1-preview-arm64.apk
 
       - name: Upload APK Workflow Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Lanternbound-v0.2.0-preview-arm64
-          path: Lanternbound-v0.2.0-preview-arm64.apk
+          name: Lanternbound-v0.2.1-preview-arm64
+          path: Lanternbound-v0.2.1-preview-arm64.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.2.0-preview
-          name: "Lanternbound v0.2.0-preview (Studio Pixel-Art & HUD Overhaul)"
+          tag_name: v0.2.1-preview
+          name: "Lanternbound v0.2.1-preview (Studio Pixel-Art & HUD Overhaul)"
           body: |
-            ### Lanternbound v0.2.0-preview — Studio Pixel-Art, Original HUD & Retro Controller Overhaul
+            ### Lanternbound v0.2.1-preview — Studio Pixel-Art, Original HUD & Retro Controller Overhaul
             - **Real Studio Pixel-Art World & Battle Arena**: Replaced procedural programmer tiles with full 16:9 handcrafted pixel-art illustrations for **Oakhaven Fen** and the **Moonlit Shrine Battle Arena**, paired with tangent-space normal maps and emissive glow maps for real-time WGSL dynamic Soul-Lantern lighting.
             - **Real Retro Pixelated Controller**: Replaced flat rectangles and missing-glyph arrow boxes with ornate stone-and-brass pixel-art D-Pad buttons and antique-brass Lantern Pulse & Runic Action medallions (with scalable SVG masters in `assets/svg/`).
             - **Original Fantasy Lantern HUD**: Replaced the full-width top bar with a compact corner-anchored Soul-Lantern Spirit medallion showing live Kindred portraits, Vitality & Wick Resonance bars, and a sleek Oakhaven Fen ribbon.
             - **Full-Resolution Transparent Sprites**: Crisp alpha-extracted Rowan, Master Tamsin, Rival Maren, Keeper Bram, and all 6 original Lanternbound Kindreds (**Cinderkit**, **Dewnewt**, **Mossling**, **Gloomling**, **Galewren**, **Sparkcog**) with zero placeholders.
-          files: Lanternbound-v0.2.0-preview-arm64.apk
+          files: Lanternbound-v0.2.1-preview-arm64.apk
           prerelease: true
           make_latest: true

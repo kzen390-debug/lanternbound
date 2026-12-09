@@ -280,7 +280,7 @@ impl Plugin for LanternGamePlugin {
         app.init_state::<GameScreen>()
             .init_resource::<GameData>()
             .init_resource::<TouchInputState>()
-            .add_systems(Startup, setup_world_and_assets)
+            .add_systems(PreStartup, setup_world_and_assets)
             .add_systems(OnEnter(GameScreen::Title), spawn_title_ui)
             .add_systems(OnExit(GameScreen::Title), despawn_entities::<TitleUiRoot>)
             .add_systems(Update, handle_title_buttons.run_if(in_state(GameScreen::Title)))
