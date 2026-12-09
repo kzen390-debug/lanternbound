@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
-"""
-Lanternbound — Kestrel-48 Pixel Art, Normal Map & Emissive Asset Compiler.
-"""
+"""Lanternbound — Kestrel-48 Pixel Art, Normal Map & Emissive Asset Compiler."""
 import math
 import os
 from PIL import Image
@@ -110,7 +108,6 @@ def build_tileset():
     img = Image.new("RGBA", (128, 96), (0, 0, 0, 0))
     emi = Image.new("RGBA", (128, 96), (0, 0, 0, 0))
     tile_xy = lambda idx: ((idx % 8) * 16, (idx // 8) * 16)
-
     for variant in range(4):
         ox, oy = tile_xy(variant)
         draw_rect_px(img, emi, ox, oy, 16, 16, "g2")
@@ -128,7 +125,6 @@ def build_tileset():
             for fx, fy, fc in [(4, 5, "e3"), (11, 4, "t3"), (8, 11, "e4"), (13, 12, "e3")]:
                 put_px(img, emi, ox + fx, oy + fy, fc, glow=(fc == "e4"))
                 put_px(img, emi, ox + fx, oy + fy + 1, "g1")
-
     for v, idx in enumerate((4, 5)):
         ox, oy = tile_xy(idx)
         draw_rect_px(img, emi, ox, oy, 16, 16, "D")
@@ -140,7 +136,6 @@ def build_tileset():
             for mx, my in [(0,5),(7,5),(8,10),(1,15),(14,10)]:
                 put_px(img, emi, ox + mx, oy + my, "g2")
                 put_px(img, emi, ox + mx + 1, oy + my, "g3")
-
     ox, oy = tile_xy(6)
     draw_rect_px(img, emi, ox, oy, 16, 16, "b0")
     for py in (1, 5, 9, 13):
@@ -148,14 +143,12 @@ def build_tileset():
         draw_rect_px(img, emi, ox, oy + py, 16, 1, "b3")
         put_px(img, emi, ox + 2, oy + py + 1, "b0")
         put_px(img, emi, ox + 13, oy + py + 1, "b0")
-
     ox, oy = tile_xy(7)
     draw_rect_px(img, emi, ox, oy, 16, 16, "b1")
     for y in range(16):
         for x in range(16):
             if (x * 13 + y * 29) % 11 == 0: put_px(img, emi, ox + x, oy + y, "b0")
             elif (x * 17 + y * 7) % 13 == 0: put_px(img, emi, ox + x, oy + y, "b2")
-
     for f in range(4):
         ox, oy = tile_xy(8 + f)
         draw_rect_px(img, emi, ox, oy, 16, 16, "t1")
@@ -166,7 +159,6 @@ def build_tileset():
                 if y % 8 == 2 and wave == 3: put_px(img, emi, ox + x, oy + y, "t3")
                 if y % 8 == 6 and wave == 10: put_px(img, emi, ox + x, oy + y, "t4")
                 if y % 4 == 3 and wave in (7, 8): put_px(img, emi, ox + x, oy + y, "t0")
-
     for f, idx in enumerate((12, 13)):
         ox, oy = tile_xy(idx)
         draw_rect_px(img, emi, ox, oy, 16, 16, "g1")
@@ -179,14 +171,12 @@ def build_tileset():
                     put_px(img, emi, ox + min(15, sx), oy + by - 1, "b3")
                     put_px(img, emi, ox + min(15, sx), oy + by, "b2")
         put_px(img, emi, ox + 7 + f, oy + 5, "e4", glow=True)
-
     ox, oy = tile_xy(14)
     draw_rect_px(img, emi, ox, oy, 16, 16, "g2")
     draw_ellipse_px(img, emi, ox + 8, oy + 8, 6, 5, "S")
     draw_ellipse_px(img, emi, ox + 8, oy + 7, 5, 4, "L")
     for rx, ry in [(8,5),(8,6),(8,7),(8,8),(8,9),(6,7),(10,7),(7,6),(9,6)]:
         put_px(img, emi, ox + rx, oy + ry, "v3", glow=True)
-
     ox, oy = tile_xy(15)
     draw_rect_px(img, emi, ox, oy, 16, 16, "g2")
     draw_rect_px(img, emi, ox + 4, oy + 3, 8, 11, "S")
@@ -194,7 +184,6 @@ def build_tileset():
     draw_rect_px(img, emi, ox + 5, oy + 4, 6, 8, "L")
     draw_rect_px(img, emi, ox + 6, oy + 6, 4, 1, "D")
     draw_rect_px(img, emi, ox + 6, oy + 8, 4, 1, "D")
-
     for i in (16, 17, 18, 19):
         ux, uy = tile_xy(i)
         draw_rect_px(img, emi, ux, uy, 16, 16, "g2")
@@ -213,7 +202,6 @@ def build_tileset():
     for tid, qx, qy in [(16, 0, 0), (17, 16, 0), (18, 0, 16), (19, 16, 16)]:
         ux, uy = tile_xy(tid)
         img.alpha_composite(tree_tmp.crop((qx, qy, qx + 16, qy + 16)), (ux, uy))
-
     for side, idx in enumerate((20, 21)):
         ox, oy = tile_xy(idx)
         draw_rect_px(img, emi, ox, oy, 16, 16, "b1")
@@ -221,14 +209,12 @@ def build_tileset():
             draw_rect_px(img, emi, ox, oy + row, 16, 3, "b3" if row < 8 else "b2")
             draw_rect_px(img, emi, ox, oy + row, 16, 1, "b4" if row < 6 else "b3")
         draw_rect_px(img, emi, ox + (0 if side == 0 else 14), oy, 2, 16, "b0")
-
     ox, oy = tile_xy(22)
     draw_rect_px(img, emi, ox, oy, 16, 16, "W")
     draw_rect_px(img, emi, ox, oy, 16, 2, "b1")
     draw_rect_px(img, emi, ox, oy + 14, 16, 2, "S")
     draw_rect_px(img, emi, ox, oy, 2, 16, "b1")
     draw_rect_px(img, emi, ox + 14, oy, 2, 16, "b1")
-
     ox, oy = tile_xy(23)
     draw_rect_px(img, emi, ox, oy, 16, 16, "W")
     draw_rect_px(img, emi, ox, oy, 16, 2, "b1")
@@ -238,14 +224,12 @@ def build_tileset():
     draw_rect_px(img, emi, ox + 5, oy + 6, 6, 4, "e4", glow=True)
     draw_rect_px(img, emi, ox + 7, oy + 4, 2, 8, "b0")
     draw_rect_px(img, emi, ox + 3, oy + 7, 10, 2, "b0")
-
     ox, oy = tile_xy(24)
     draw_rect_px(img, emi, ox, oy, 16, 16, "W")
     draw_rect_px(img, emi, ox + 3, oy + 2, 10, 14, "b0")
     draw_rect_px(img, emi, ox + 4, oy + 3, 8, 13, "b2")
     draw_rect_px(img, emi, ox + 5, oy + 4, 6, 11, "b1")
     put_px(img, emi, ox + 10, oy + 9, "e3", glow=True)
-
     ox, oy = tile_xy(25)
     draw_rect_px(img, emi, ox, oy, 16, 16, "D")
     for sy in (1, 6, 11):
@@ -253,38 +237,32 @@ def build_tileset():
         draw_rect_px(img, emi, ox + 8, oy + sy, 7, 4, "S")
         draw_rect_px(img, emi, ox + 1, oy + sy, 6, 1, "L")
         draw_rect_px(img, emi, ox + 8, oy + sy, 7, 1, "L")
-
     ox, oy = tile_xy(26)
     draw_rect_px(img, emi, ox, oy, 16, 16, "D")
     draw_ellipse_px(img, emi, ox + 8, oy + 10, 6, 6, "e1", glow=True)
     draw_ellipse_px(img, emi, ox + 8, oy + 11, 4, 4, "e2", glow=True)
     draw_ellipse_px(img, emi, ox + 8, oy + 12, 2, 2, "e4", glow=True)
-
     ox, oy = tile_xy(27)
     draw_rect_px(img, emi, ox, oy, 16, 16, "D")
     draw_rect_px(img, emi, ox + 1, oy + 1, 14, 2, "b1")
     draw_ellipse_px(img, emi, ox + 8, oy + 9, 5, 5, "b3")
     draw_rect_px(img, emi, ox + 3, oy + 11, 10, 3, "e3")
     draw_rect_px(img, emi, ox + 5, oy + 6, 2, 5, "e4")
-
     ox, oy = tile_xy(28)
     draw_rect_px(img, emi, ox, oy, 16, 16, "g2")
     draw_rect_px(img, emi, ox + 2, oy + 6, 12, 9, "S")
     draw_rect_px(img, emi, ox + 3, oy + 4, 10, 3, "L")
     draw_rect_px(img, emi, ox + 5, oy + 8, 6, 4, "t3", glow=True)
-
     ox, oy = tile_xy(29)
     draw_rect_px(img, emi, ox, oy, 16, 16, "g2")
     draw_ellipse_px(img, emi, ox + 8, oy + 8, 5, 6, "e2", glow=True)
     draw_ellipse_px(img, emi, ox + 8, oy + 8, 3, 4, "e3", glow=True)
     draw_ellipse_px(img, emi, ox + 8, oy + 7, 2, 2, "e4", glow=True)
-
     ox, oy = tile_xy(30)
     draw_rect_px(img, emi, ox, oy, 16, 16, "g2")
     draw_rect_px(img, emi, ox + 7, oy + 6, 2, 9, "b0")
     draw_rect_px(img, emi, ox + 5, oy + 2, 6, 5, "b1")
     draw_rect_px(img, emi, ox + 6, oy + 3, 4, 3, "e4", glow=True)
-
     ox, oy = tile_xy(31)
     draw_rect_px(img, emi, ox, oy, 16, 16, "g2")
     draw_rect_px(img, emi, ox + 2, oy + 4, 3, 10, "b1")
@@ -292,7 +270,6 @@ def build_tileset():
     draw_rect_px(img, emi, ox, oy + 6, 16, 2, "b2")
     draw_rect_px(img, emi, ox, oy + 10, 16, 2, "b2")
     draw_rect_px(img, emi, ox, oy + 6, 16, 1, "b3")
-
     norm, emi = generate_normal_and_emissive(img, emi)
     img.save(os.path.join(OUT_DIR, "oakhaven_tiles.png"))
     norm.save(os.path.join(OUT_DIR, "oakhaven_tiles_normal.png"))
@@ -377,8 +354,7 @@ def draw_kindred(idx, frame):
         draw_ellipse_px(img, emi, 35, 19 + bob - frame, 2, 3, "e4", glow=True)
         draw_ellipse_px(img, emi, 23, 31 + bob, 10, 7, "e1")
         draw_ellipse_px(img, emi, 21, 30 + bob, 7, 5, "e2")
-        draw_rect_px(img, emi, 15, 34, 4, 8, "D")
-        draw_rect_px(img, emi, 26, 34, 4, 8, "D")
+        draw_rect_px(img, emi, 15, 34, 4, 8, "D"); draw_rect_px(img, emi, 26, 34, 4, 8, "D")
         draw_ellipse_px(img, emi, 18, 29 + bob, 5, 5, "b4")
         draw_ellipse_px(img, emi, 18, 20 + bob, 8, 7, "e2")
         draw_ellipse_px(img, emi, 17, 22 + bob, 6, 4, "b4")
