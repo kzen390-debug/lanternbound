@@ -16,10 +16,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Sync & Verify v0.4.0 Game Source & Complete Studio Asset Pack (v6 — 94 RGBA PNGs)
+      - name: Sync & Verify v0.5.0 Full RPG Source & Studio Asset Pack (v6 — 94 RGBA PNGs)
         run: |
-          curl -fsSL "https://drive.usercontent.google.com/download?id=1B7G6XbqMHw9tgpGd6_q2tqnNVKAAbxsA&export=download&confirm=t" -o crates/lantern_app/src/game.rs
-          echo "94264f36c3a25226b6d7f54206acf553ec998a2500cbfe33a36bc030601101e4  crates/lantern_app/src/game.rs" | sha256sum -c -
+          curl -fsSL "https://drive.usercontent.google.com/download?id=1uvCQJilTXJUrpVmEw6vX3bzRfOupMYIb&export=download&confirm=t" -o crates/lantern_core/src/lib.rs
+          echo "3d02b5673c1b0fbff72ddf28785539ad817a323723647a0af122243e44748f1f  crates/lantern_core/src/lib.rs" | sha256sum -c -
+          curl -fsSL "https://drive.usercontent.google.com/download?id=13VKKWON-D8JEvEnXX3pwV29CLJ5e0MGx&export=download&confirm=t" -o crates/lantern_app/src/game.rs
+          echo "127d7ff5ea69537543770753c1d12345697ecff3627930cbf916ecc01c84fa01  crates/lantern_app/src/game.rs" | sha256sum -c -
           curl -fsSL "https://drive.usercontent.google.com/download?id=1EBZj0wGIPJVd3CN8IGnZETMzETA7EF9P&export=download&confirm=t" -o lanternbound_studio_assets_v6a.tar.gz
           curl -fsSL "https://drive.usercontent.google.com/download?id=1NfJJ80JyD2k4BTVQMPfAUJy1BXP7PanW&export=download&confirm=t" -o lanternbound_studio_assets_v6b.tar.gz
           curl -fsSL "https://drive.usercontent.google.com/download?id=1muLc6oSrMxPV0G6R7vdDJNxBw599S830&export=download&confirm=t" -o lanternbound_studio_assets_v6c.tar.gz
@@ -43,18 +45,18 @@ jobs:
       - name: Rust Cargo Cache
         uses: Swatinem/rust-cache@v2
 
-      - name: Run Rust core, complete v6 PNG decode & RPG collision tests
+      - name: Run Rust core, save/load, party switch, PNG decode & RPG collision tests
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq libxkbcommon-dev libwayland-dev
           cargo test --workspace --lib --verbose
 
-      - name: Commit verified v0.4.0 game.rs to main
+      - name: Commit verified v0.5.0 Rust source to main
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          if ! git diff --quiet crates/lantern_app/src/game.rs; then
-            git add crates/lantern_app/src/game.rs
-            git commit -m "feat(v0.4.0): sync full animated RPG overworld, bosses, chests & 8-element VFX [skip ci]"
+          if ! git diff --quiet crates/lantern_core/src/lib.rs crates/lantern_app/src/game.rs; then
+            git add crates/lantern_core/src/lib.rs crates/lantern_app/src/game.rs
+            git commit -m "feat(v0.5.0): full playable RPG with save/load, grimoire menu, tactical battle & victory finale [skip ci]"
             git push origin HEAD:main
           fi
 
@@ -110,26 +112,26 @@ jobs:
 
       - name: Prepare Release APK Artifact
         run: |
-          cp android/app/build/outputs/apk/release/app-release.apk Lanternbound-v0.4.0-preview-arm64.apk
-          ls -lh Lanternbound-v0.4.0-preview-arm64.apk
+          cp android/app/build/outputs/apk/release/app-release.apk Lanternbound-v0.5.0-arm64.apk
+          ls -lh Lanternbound-v0.5.0-arm64.apk
 
       - name: Upload APK Workflow Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Lanternbound-v0.4.0-preview-arm64
-          path: Lanternbound-v0.4.0-preview-arm64.apk
+          name: Lanternbound-v0.5.0-arm64
+          path: Lanternbound-v0.5.0-arm64.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.4.0-preview
-          name: "Lanternbound v0.4.0-preview (Full Animated RPG, Mythic Bosses, 8-Element VFX & Living World)"
+          tag_name: v0.5.0
+          name: "Lanternbound v0.5.0 — Complete Playable RPG (Save/Load, Party & Codex Menu, Tactical Battles, Victory Finale)"
           body: |
-            ### Lanternbound v0.4.0-preview — Full Animated Fantasy RPG
-            - **4-Directional Rowan + Lantern-Raise Action**: Full 4-direction walk cycles (Down, Up, Left, Right) plus Lantern Raise illuminate animation when pulsing your Soul-Lantern.
-            - **Animated NPCs, Character Portraits & Overworld Emotes**: Elder Mara, Rival Kael, and Shepherd Bran animate smoothly with floating emote bubbles (`!`, `?`, Heart) and brass-framed character portraits in the ornate dialogue box.
-            - **Living Overworld with Interactive Chests, Shrine & Boss Trials**: Explore Oakhaven Fen with fluttering blue butterflies, hopping pond frogs, crackling campfire, animated chimney smoke, glowing forest mushrooms, violet crystals, wildflower patches, 2 interactive animated treasure chests (+Soul Wicks & +Healing Herbs), a Mossy Sanctuary Healing Shrine, and the North Lantern Archway leading to 3 sequential Mythic Guardian Boss battles (**Hollow Stag**, **Umbral Moth**, and **Cinder Drake**).
-            - **Animated Kindred & Boss Battles + 8-Element VFX**: Every Kindred and Mythic Boss animates smoothly in battle (idle + windup/cast lunge), triggering animated Elemental VFX across all 8 elements (Ember, Tide, Bloom, Gale, Loam, Frost, Brass, Dusk), Golden Soul-Lantern Binding Seals, Emerald Healing Auras, Critical Hit cross-slashes, Level-Up rune pillars, and Elemental Resonance badges in the HUD.
-          files: Lanternbound-v0.4.0-preview-arm64.apk
-          prerelease: true
+            ### Lanternbound v0.5.0 — Complete Playable RPG
+            - **Persistent Save & Load (`Continue Journey`)**: Automatic atomic saves on every milestone (battles, chests, shrines, party changes) plus manual save in the Grimoire menu, with a **Continue Journey** button right on the Title Screen.
+            - **Lantern Grimoire Menu (`Party / Codex / Save`)**: Manage up to 6 bound Kindreds (Set Lead, heal with Fen Herbs, inspect XP & Awakened Lv.8+ stat boost), track all 8 Kindred species and 3 Mythic Guardians in the **Codex**, and view full Journey stats & controls.
+            - **Tactical Battle Overhaul**: Visual HP & Wick (`0/6`) bars for both fighters, live **Elemental Matchup** indicator (`Resonant 1.5x` / `Resisted 0.65x`), **Enemy Signature Telegraph** (`! CHARGING SIGNATURE`), 6 touch-friendly buttons including **Switch Kindred** and **Flee**, automatic party switching when your lead faints, and dynamic camera screen shake on impact.
+            - **Dynamic NPC Quests, All-8 Wild Pool & Champion Finale**: All 8 Kindred species are now catchable in Oakhaven Fen's reeds; Elder Mara, Rival Kael, and Shepherd Bran adapt to your progress (with Codex supply rewards); and vanquishing the 3rd Mythic Guardian (**Cinder Drake**) unlocks the **Crowned Lanternkeeper** victory screen with post-game free exploration.
+          files: Lanternbound-v0.5.0-arm64.apk
+          prerelease: false
           make_latest: true
