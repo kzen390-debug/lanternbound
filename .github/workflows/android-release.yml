@@ -20,8 +20,8 @@ jobs:
         run: |
           curl -fsSL "https://drive.usercontent.google.com/download?id=1uvCQJilTXJUrpVmEw6vX3bzRfOupMYIb&export=download&confirm=t" -o crates/lantern_core/src/lib.rs
           echo "3d02b5673c1b0fbff72ddf28785539ad817a323723647a0af122243e44748f1f  crates/lantern_core/src/lib.rs" | sha256sum -c -
-          curl -fsSL "https://drive.usercontent.google.com/download?id=13VKKWON-D8JEvEnXX3pwV29CLJ5e0MGx&export=download&confirm=t" -o crates/lantern_app/src/game.rs
-          echo "127d7ff5ea69537543770753c1d12345697ecff3627930cbf916ecc01c84fa01  crates/lantern_app/src/game.rs" | sha256sum -c -
+          curl -fsSL "https://drive.usercontent.google.com/download?id=17iglHnZD84advCE34TabSlLUwAqxxG2n&export=download&confirm=t" -o crates/lantern_app/src/game.rs
+          echo "9c58e0c931524dbae9cf4d995245cd0522383d23add1d79bacf40d908ab711c3  crates/lantern_app/src/game.rs" | sha256sum -c -
           curl -fsSL "https://drive.usercontent.google.com/download?id=1EBZj0wGIPJVd3CN8IGnZETMzETA7EF9P&export=download&confirm=t" -o lanternbound_studio_assets_v6a.tar.gz
           curl -fsSL "https://drive.usercontent.google.com/download?id=1NfJJ80JyD2k4BTVQMPfAUJy1BXP7PanW&export=download&confirm=t" -o lanternbound_studio_assets_v6b.tar.gz
           curl -fsSL "https://drive.usercontent.google.com/download?id=1muLc6oSrMxPV0G6R7vdDJNxBw599S830&export=download&confirm=t" -o lanternbound_studio_assets_v6c.tar.gz
