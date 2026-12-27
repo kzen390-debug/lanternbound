@@ -2,7 +2,7 @@ use bevy::image::{CompressedImageFormats, ImageSampler, ImageType};
 use bevy::prelude::*;
 use bevy::render::camera::ScalingMode;
 use bevy::render::render_asset::RenderAssetUsages;
-use lantern_core::{BattleAction, BattleOutcome, BattleState, Element, KindredInstance, NPCS};
+use lantern_core::{BattleAction, BattleOutcome, BattleState, Element, KindredInstance, SaveData, NPCS, SPECIES};
 
 use crate::shaders::{LanternUniforms, LanternWorldMaterial};
 
@@ -26,6 +26,68 @@ pub enum GameScreen {
     Title,
     Overworld,
     Battle,
+    Menu,
+    Victory,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum MenuTab {
+    #[default]
+    Party,
+    Codex,
+    Journey,
+}
+
+fn facing_to_u8(f: FacingDir) -> u8 {
+    match f {
+        FacingDir::Down => 0,
+        FacingDir::Up => 1,
+        FacingDir::Left => 2,
+        FacingDir::Right => 3,
+    }
+}
+
+fn u8_to_facing(v: u8) -> FacingDir {
+    match v {
+        1 => FacingDir::Up,
+        2 => FacingDir::Left,
+        3 => FacingDir::Right,
+        _ => FacingDir::Down,
+    }
+}
+
+fn save_file_path() -> std::path::PathBuf {
+    #[cfg(target_os = "android")]
+    {
+        std::path::PathBuf::from("/data/data/com.kzen.lanternbound/files/savegame.lbsv")
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            std::path::PathBuf::from(home).join(".lanternbound_save.lbsv")
+        } else {
+            std::path::PathBuf::from("/tmp/lanternbound_save.lbsv")
+        }
+    }
+}
+
+pub fn save_game_to_disk(game: &GameData) -> bool {
+    let path = save_file_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let data = game.to_save_data().serialize();
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, data.as_bytes()).is_ok() {
+        std::fs::rename(&tmp, &path).is_ok()
+    } else {
+        std::fs::write(&path, data.as_bytes()).is_ok()
+    }
+}
+
+pub fn load_game_from_disk() -> Option<SaveData> {
+    let raw = std::fs::read_to_string(save_file_path()).ok()?;
+    SaveData::deserialize(&raw)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -316,6 +378,11 @@ pub struct GameData {
     pub herbs: u8,
     pub chests_opened: [bool; 2],
     pub bosses_defeated: u8,
+    pub rival_defeated: bool,
+    pub bran_rewarded: bool,
+    pub codex_bound_mask: u16,
+    pub battles_won: u32,
+    pub victory_shown: bool,
     pub active_boss_id: Option<usize>,
     pub player_pos: Vec2,
     pub facing: FacingDir,
@@ -332,7 +399,11 @@ pub struct GameData {
     pub bind_swirl: f32,
     pub player_attack_anim: f32,
     pub enemy_attack_anim: f32,
+    pub camera_shake: f32,
     pub battle_vfx: Option<(BattleVfxKind, Vec2, f32)>,
+    pub menu_tab: MenuTab,
+    pub menu_status_msg: String,
+    pub menu_dirty: bool,
 }
 
 impl Default for GameData {
@@ -344,6 +415,11 @@ impl Default for GameData {
             herbs: 2,
             chests_opened: [false, false],
             bosses_defeated: 0,
+            rival_defeated: false,
+            bran_rewarded: false,
+            codex_bound_mask: 1u16 << 0,
+            battles_won: 0,
+            victory_shown: false,
             active_boss_id: None,
             player_pos: PLAYER_SPAWN,
             facing: FacingDir::Down,
@@ -360,7 +436,11 @@ impl Default for GameData {
             bind_swirl: 0.0,
             player_attack_anim: 0.0,
             enemy_attack_anim: 0.0,
+            camera_shake: 0.0,
             battle_vfx: None,
+            menu_tab: MenuTab::Party,
+            menu_status_msg: String::new(),
+            menu_dirty: false,
         }
     }
 }
@@ -368,6 +448,81 @@ impl Default for GameData {
 impl GameData {
     pub fn lead(&self) -> &KindredInstance {
         &self.party[self.lead_idx.min(self.party.len().saturating_sub(1))]
+    }
+
+    pub fn mark_codex_bound(&mut self, species_id: usize) {
+        if species_id < 16 {
+            self.codex_bound_mask |= 1u16 << species_id;
+        }
+    }
+
+    pub fn codex_count(&self) -> u32 {
+        (self.codex_bound_mask & 0x00FF).count_ones()
+    }
+
+    pub fn alive_party_count(&self) -> usize {
+        self.party.iter().filter(|k| k.hp > 0).count()
+    }
+
+    pub fn switch_to_next_healthy(&mut self) -> Option<usize> {
+        let n = self.party.len();
+        if n <= 1 {
+            return None;
+        }
+        for offset in 1..n {
+            let idx = (self.lead_idx + offset) % n;
+            if self.party[idx].hp > 0 {
+                self.lead_idx = idx;
+                return Some(idx);
+            }
+        }
+        None
+    }
+
+    pub fn to_save_data(&self) -> SaveData {
+        SaveData {
+            party: self.party.clone(),
+            lead_idx: self.lead_idx,
+            wicks: self.wicks,
+            herbs: self.herbs,
+            chests_opened: self.chests_opened,
+            bosses_defeated: self.bosses_defeated,
+            rival_defeated: self.rival_defeated,
+            bran_rewarded: self.bran_rewarded,
+            codex_bound_mask: self.codex_bound_mask,
+            battles_won: self.battles_won,
+            player_x: self.player_pos.x,
+            player_y: self.player_pos.y,
+            facing: facing_to_u8(self.facing),
+        }
+    }
+
+    pub fn apply_save_data(&mut self, s: SaveData) {
+        self.party = s.party;
+        self.lead_idx = s.lead_idx.min(self.party.len().saturating_sub(1));
+        self.wicks = s.wicks;
+        self.herbs = s.herbs;
+        self.chests_opened = s.chests_opened;
+        self.bosses_defeated = s.bosses_defeated.min(3);
+        self.rival_defeated = s.rival_defeated;
+        self.bran_rewarded = s.bran_rewarded;
+        self.codex_bound_mask = s.codex_bound_mask;
+        self.battles_won = s.battles_won;
+        self.victory_shown = self.bosses_defeated >= 3;
+        self.player_pos = Vec2::new(s.player_x, s.player_y);
+        self.facing = u8_to_facing(s.facing);
+        self.active_dialogue = None;
+        self.battle = None;
+        self.active_boss_id = None;
+    }
+
+    pub fn reset_new_journey(&mut self, starter_id: usize) {
+        let sid = starter_id.min(SPECIES.len() - 1);
+        *self = Self::default();
+        self.party = vec![KindredInstance::new(sid, 5)];
+        self.lead_idx = 0;
+        self.codex_bound_mask = 1u16 << sid;
+        self.lantern_pulse = 1.0;
     }
 }
 
@@ -436,6 +591,34 @@ pub struct TitleUiRoot;
 pub struct StarterButton(pub usize);
 
 #[derive(Component)]
+pub struct ContinueSaveButton;
+
+#[derive(Component)]
+pub struct OpenMenuButton;
+
+#[derive(Component)]
+pub struct MenuUiRoot;
+
+#[derive(Component, Clone, Copy)]
+pub enum MenuAction {
+    Close,
+    Tab(MenuTab),
+    SetLead(usize),
+    HealMember(usize),
+    SaveNow,
+    ReturnTitle,
+}
+
+#[derive(Component)]
+pub struct VictoryUiRoot;
+
+#[derive(Component, Clone, Copy)]
+pub enum VictoryAction {
+    ContinueExploring,
+    ReturnTitle,
+}
+
+#[derive(Component)]
 pub struct OverworldUiRoot;
 
 #[derive(Component)]
@@ -500,6 +683,21 @@ pub struct BattleEnemyHudText;
 pub struct BattlePlayerHudText;
 
 #[derive(Component)]
+pub struct BattlePlayerHpFill;
+
+#[derive(Component)]
+pub struct BattlePlayerWickFill;
+
+#[derive(Component)]
+pub struct BattleEnemyHpFill;
+
+#[derive(Component)]
+pub struct BattleTelegraphText;
+
+#[derive(Component)]
+pub struct BattlePlayerBadgeImg;
+
+#[derive(Component)]
 pub struct BattleLogText;
 
 #[derive(Component, Clone, Copy)]
@@ -508,6 +706,8 @@ pub enum BattleButtonKind {
     Basic,
     Bind,
     FocusOrExit,
+    SwitchKindred,
+    Flee,
 }
 
 #[derive(Component)]
@@ -875,12 +1075,30 @@ impl Plugin for LanternGamePlugin {
                     .chain()
                     .run_if(in_state(GameScreen::Overworld)),
             )
+            .add_systems(
+                Update,
+                handle_overworld_menu_button.run_if(in_state(GameScreen::Overworld)),
+            )
+            .add_systems(OnEnter(GameScreen::Menu), spawn_menu_ui)
+            .add_systems(OnExit(GameScreen::Menu), despawn_entities::<MenuUiRoot>)
+            .add_systems(
+                Update,
+                (handle_menu_buttons, refresh_menu_if_dirty)
+                    .chain()
+                    .run_if(in_state(GameScreen::Menu)),
+            )
             .add_systems(OnEnter(GameScreen::Battle), spawn_battle_scene)
             .add_systems(OnExit(GameScreen::Battle), despawn_entities::<BattleRoot>)
             .add_systems(
                 Update,
                 (handle_battle_buttons, animate_battle_sprites)
                     .run_if(in_state(GameScreen::Battle)),
+            )
+            .add_systems(OnEnter(GameScreen::Victory), spawn_victory_ui)
+            .add_systems(OnExit(GameScreen::Victory), despawn_entities::<VictoryUiRoot>)
+            .add_systems(
+                Update,
+                handle_victory_buttons.run_if(in_state(GameScreen::Victory)),
             )
             .add_systems(
                 Update,
@@ -1212,6 +1430,7 @@ fn setup_world_and_assets(
 
 // ── TITLE & STARTER SELECTION UI ─────────────────────────────────────────────
 fn spawn_title_ui(mut commands: Commands, assets: Res<StudioAssets>) {
+    let existing_save = load_game_from_disk();
     commands
         .spawn((
             TitleUiRoot,
@@ -1221,16 +1440,16 @@ fn spawn_title_ui(mut commands: Commands, assets: Res<StudioAssets>) {
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
                 flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(12.0),
+                row_gap: Val::Px(10.0),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.05, 0.06, 0.11, 0.76)),
+            BackgroundColor(Color::srgba(0.05, 0.06, 0.11, 0.78)),
         ))
         .with_children(|root| {
             root.spawn((
                 Text::new("LANTERNBOUND"),
                 TextFont {
-                    font_size: 46.0,
+                    font_size: 44.0,
                     ..default()
                 },
                 TextColor(Color::srgb(1.0, 0.85, 0.44)),
@@ -1238,11 +1457,41 @@ fn spawn_title_ui(mut commands: Commands, assets: Res<StudioAssets>) {
             root.spawn((
                 Text::new("Oaths of Kestrel Reach  |  Bind your first Lantern Spirit"),
                 TextFont {
-                    font_size: 16.0,
+                    font_size: 15.0,
                     ..default()
                 },
                 TextColor(Color::srgb(0.84, 0.90, 0.96)),
             ));
+
+            if let Some(save) = existing_save {
+                let lead = &save.party[save.lead_idx.min(save.party.len() - 1)];
+                let label = format!(
+                    "CONTINUE JOURNEY  |  {} Lv.{}  |  Party {}  |  Guardians {}/3",
+                    lead.species().name,
+                    lead.level,
+                    save.party.len(),
+                    save.bosses_defeated
+                );
+                root.spawn((
+                    ContinueSaveButton,
+                    Button,
+                    Node {
+                        padding: UiRect::axes(Val::Px(22.0), Val::Px(12.0)),
+                        margin: UiRect::top(Val::Px(4.0)),
+                        border: UiRect::all(Val::Px(2.0)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0.18, 0.34, 0.22, 0.95)),
+                    BorderColor(Color::srgb(1.0, 0.84, 0.42)),
+                ))
+                .with_children(|btn| {
+                    btn.spawn((
+                        Text::new(label),
+                        TextFont { font_size: 14.5, ..default() },
+                        TextColor(Color::srgb(1.0, 0.96, 0.82)),
+                    ));
+                });
+            }
 
             root.spawn(Node {
                 flex_direction: FlexDirection::Row,
@@ -1304,16 +1553,25 @@ fn spawn_title_ui(mut commands: Commands, assets: Res<StudioAssets>) {
 }
 
 fn handle_title_buttons(
-    mut interaction_q: Query<(&Interaction, &StarterButton), Changed<Interaction>>,
+    mut starter_q: Query<(&Interaction, &StarterButton), (Changed<Interaction>, Without<ContinueSaveButton>)>,
+    mut cont_q: Query<&Interaction, (Changed<Interaction>, With<ContinueSaveButton>, Without<StarterButton>)>,
     mut game: ResMut<GameData>,
     mut next_state: ResMut<NextState<GameScreen>>,
 ) {
-    for (interaction, starter) in &mut interaction_q {
+    for interaction in &mut cont_q {
         if *interaction == Interaction::Pressed {
-            game.party = vec![KindredInstance::new(starter.0, 5)];
-            game.lead_idx = 0;
-            game.wicks = 6;
-            game.lantern_pulse = 1.0;
+            if let Some(save) = load_game_from_disk() {
+                game.apply_save_data(save);
+                game.lantern_pulse = 0.85;
+                next_state.set(GameScreen::Overworld);
+                return;
+            }
+        }
+    }
+    for (interaction, starter) in &mut starter_q {
+        if *interaction == Interaction::Pressed {
+            game.reset_new_journey(starter.0);
+            let _ = save_game_to_disk(&game);
             next_state.set(GameScreen::Overworld);
         }
     }
@@ -1436,6 +1694,25 @@ fn spawn_overworld_ui(mut commands: Commands, assets: Res<StudioAssets>, game: R
                         TextFont { font_size: 11.0, ..default() },
                         TextColor(Color::srgb(0.68, 0.94, 0.74)),
                     ));
+                    rib.spawn((
+                        OpenMenuButton,
+                        Button,
+                        Node {
+                            margin: UiRect::top(Val::Px(4.0)),
+                            padding: UiRect::axes(Val::Px(14.0), Val::Px(7.0)),
+                            border: UiRect::all(Val::Px(1.5)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(0.24, 0.18, 0.08, 0.95)),
+                        BorderColor(Color::srgb(0.98, 0.82, 0.42)),
+                    ))
+                    .with_children(|btn| {
+                        btn.spawn((
+                            Text::new("Party / Codex / Save"),
+                            TextFont { font_size: 12.0, ..default() },
+                            TextColor(Color::srgb(1.0, 0.94, 0.76)),
+                        ));
+                    });
                 });
             });
 
@@ -1618,7 +1895,7 @@ fn update_overworld_movement_and_events(
     mut shadow_q: Query<&mut Transform, (With<PlayerShadow>, Without<Camera2d>, Without<PlayerSprite>)>,
     mut cam_q: Query<&mut Transform, (With<Camera2d>, Without<PlayerSprite>, Without<PlayerShadow>)>,
 ) {
-    let dt = time.delta_secs();
+    let dt = time.delta_secs().min(0.05);
 
     // Soul-Lantern Pulse + Rowan Lantern Raise Action + Spirit Cycling
     if input.lantern_pressed {
@@ -1641,21 +1918,24 @@ fn update_overworld_movement_and_events(
                         1 => 2,
                         _ => 0,
                     };
+                    let rival_lv = if game.bosses_defeated >= 1 { 8 } else { 5 };
                     let seed = game.rng_counter.wrapping_add(17);
                     game.active_boss_id = None;
-                    game.battle = Some(BattleState::new(foe_id, 5, true, seed));
+                    game.battle = Some(BattleState::new(foe_id, rival_lv, true, seed));
                     next_state.set(GameScreen::Battle);
                 }
                 DialogueTrigger::BossBattle(boss_id) => {
                     let (sp, lv) = match boss_id {
                         0 => (2usize, 6u8), // Hollow Stag (Bloom Guardian)
-                        1 => (5usize, 7u8), // Umbral Moth (Dusk Warden)
-                        _ => (0usize, 8u8), // Cinder Drake (Ember Sovereign)
+                        1 => (7usize, 7u8), // Umbral Moth (Dusk Warden)
+                        _ => (0usize, 9u8), // Cinder Drake (Ember Sovereign)
                     };
-                    let mut st = BattleState::new(sp, lv, true, game.rng_counter.wrapping_add(99));
-                    st.enemy.max_hp = st.enemy.max_hp.saturating_add(40 + (boss_id as u16) * 20);
-                    st.enemy.hp = st.enemy.max_hp;
-                    st.log = format!("{} descends into the shrine! Hold your lantern steady!", boss_display_name(boss_id));
+                    let st = BattleState::new_boss(
+                        sp,
+                        lv,
+                        boss_display_name(boss_id),
+                        game.rng_counter.wrapping_add(99),
+                    );
                     game.active_boss_id = Some(boss_id);
                     game.battle = Some(st);
                     next_state.set(GameScreen::Battle);
@@ -1691,6 +1971,7 @@ fn update_overworld_movement_and_events(
                             DialogueTrigger::None,
                         ));
                     }
+                    let _ = save_game_to_disk(&game);
                 } else {
                     game.active_dialogue = Some((
                         "Empty Chest".to_string(),
@@ -1738,9 +2019,10 @@ fn update_overworld_movement_and_events(
             game.herbs = game.herbs.max(2);
             game.lantern_pulse = 1.0;
             game.rowan_action_timer = 0.65;
+            let _ = save_game_to_disk(&game);
             game.active_dialogue = Some((
                 "Sanctuary Waystone".to_string(),
-                "Emerald runes glow softly. Your spirits are fully healed, and your Soul Wicks & Healing Herbs are replenished!".to_string(),
+                "Emerald runes glow softly. Your spirits are fully healed, Wicks & Herbs replenished, and your journey is saved!".to_string(),
                 SpeakerPortrait::Rowan,
                 DialogueTrigger::None,
             ));
@@ -1764,25 +2046,58 @@ fn update_overworld_movement_and_events(
             return;
         }
 
-        // Check NPCs
+        // Check NPCs (Dynamic Quest & Codex Dialogue)
         for wnpc in WORLD_NPCS.iter() {
             if game.player_pos.distance(wnpc.pos) < 74.0 {
                 let npc = &NPCS[wnpc.core_npc_idx];
-                if npc.heals {
-                    for k in &mut game.party {
-                        k.heal_full();
-                    }
-                    game.wicks = game.wicks.max(6);
-                    game.lantern_pulse = 1.0;
-                }
+                let mut text = npc.dialogue.to_string();
                 let trig = if npc.triggers_rival_battle {
                     DialogueTrigger::RivalBattle
                 } else {
                     DialogueTrigger::None
                 };
+
+                if wnpc.core_npc_idx == 0 {
+                    // Elder Mara heals, restocks & reacts to Guardian progress
+                    for k in &mut game.party {
+                        k.heal_full();
+                    }
+                    game.wicks = game.wicks.max(6);
+                    game.herbs = game.herbs.max(2);
+                    game.lantern_pulse = 1.0;
+                    text = match game.bosses_defeated {
+                        0 => "Rowan! Your Soul-Lantern is awake. I've healed your spirits and restocked your Wicks & Herbs. Bind wild Kindreds in the reeds, then face the Hollow Stag at the North Arch!".to_string(),
+                        1 => "Well fought against the Hollow Stag! Your spirits are healed and restocked. The Umbral Moth now stirs beyond the North Archway.".to_string(),
+                        2 => "Two Guardians vanquished! I've restored your party to peak strength. Only the Cinder Drake remains at the North Archway!".to_string(),
+                        _ => format!("Crowned Lanternkeeper! Oakhaven Fen shines bright again. Your spirits are restored — Codex {}/8 bound.", game.codex_count()),
+                    };
+                    let _ = save_game_to_disk(&game);
+                } else if wnpc.core_npc_idx == 1 {
+                    // Rival Kael scales & reacts
+                    if game.bosses_defeated >= 3 {
+                        text = "You actually conquered the Cinder Drake... Alright, Rowan, you've earned the title. Care for a champion's spar? Press Action!".to_string();
+                    } else if game.rival_defeated {
+                        text = "Not bad last time, Rowan. I've trained my Kindred harder since then — press Action for a rematch!".to_string();
+                    }
+                } else if wnpc.core_npc_idx == 2 {
+                    // Shepherd Bran tracks Kindred Codex and rewards milestones
+                    let bound = game.codex_count();
+                    if bound >= 3 && !game.bran_rewarded {
+                        game.bran_rewarded = true;
+                        game.wicks = game.wicks.saturating_add(3);
+                        game.herbs = game.herbs.saturating_add(2);
+                        let _ = save_game_to_disk(&game);
+                        text = format!("Splendid work, Rowan! You've already bound {}/8 Kindred species. Take +3 Soul Wicks and +2 Fen Herbs for the North Trials!", bound);
+                    } else if bound >= 8 {
+                        text = "By the storm-bell — all 8/8 Kindred species recorded in your Lantern Codex! You are a true master of Oakhaven Fen.".to_string();
+                    } else {
+                        text = format!("Your Lantern Codex holds {}/8 Kindred species. Explore the misty reeds to bind more — reach 3 species for my Fen supply cache!", bound);
+                    }
+                }
+
                 game.active_dialogue = Some((
                     npc.name.to_string(),
-                    npc.dialogue.to_string(),
+                    text,
                     wnpc.portrait,
                     trig,
                 ));
@@ -1825,9 +2140,10 @@ fn update_overworld_movement_and_events(
             if is_wild_marsh_zone(game.player_pos, &colliders) {
                 game.rng_counter = game.rng_counter.wrapping_mul(1664525).wrapping_add(1013904223);
                 if (game.rng_counter % 100) < 34 {
-                    let wild_pool = [3usize, 4, 5, 1, 2];
+                    let wild_pool = [0usize, 1, 2, 3, 4, 5, 6, 7];
                     let sp = wild_pool[(game.rng_counter as usize / 7) % wild_pool.len()];
-                    let lv = 4 + ((game.rng_counter % 3) as u8);
+                    let base_lv = 4 + game.bosses_defeated.min(2);
+                    let lv = base_lv + ((game.rng_counter % 3) as u8);
                     game.active_boss_id = None;
                     game.battle = Some(BattleState::new(sp, lv, false, game.rng_counter));
                     next_state.set(GameScreen::Battle);
@@ -2159,6 +2475,12 @@ fn spawn_battle_scene(
         battle.enemy.species().name.to_string()
     };
 
+    let p_hp_pct = (lead.hp as f32 / lead.max_hp.max(1) as f32 * 100.0).clamp(0.0, 100.0);
+    let p_wick_pct = (battle.player_wick as f32 / 6.0 * 100.0).clamp(0.0, 100.0);
+    let e_hp_pct = (battle.enemy.hp as f32 / battle.enemy.max_hp.max(1) as f32 * 100.0).clamp(0.0, 100.0);
+    let matchup_mult = lead.species().signature.element.effectiveness(battle.enemy.species().element);
+    let telegraph_txt = battle_telegraph_line(&battle, matchup_mult);
+
     commands
         .spawn((
             BattleRoot,
@@ -2167,110 +2489,205 @@ fn spawn_battle_scene(
                 height: Val::Percent(100.0),
                 flex_direction: FlexDirection::Column,
                 justify_content: JustifyContent::SpaceBetween,
-                padding: UiRect::all(Val::Px(14.0)),
+                padding: UiRect::all(Val::Px(12.0)),
                 ..default()
             },
         ))
         .with_children(|root| {
+            // TOP HUD ROW (Visual HP Bars + Wick Bar + Enemy Telegraph)
             root.spawn(Node {
                 width: Val::Percent(100.0),
                 justify_content: JustifyContent::SpaceBetween,
+                align_items: AlignItems::FlexStart,
                 ..default()
             })
             .with_children(|top| {
+                // Player Battle Card
                 top.spawn((
                     Node {
-                        flex_direction: FlexDirection::Row,
-                        align_items: AlignItems::Center,
-                        column_gap: Val::Px(8.0),
-                        padding: UiRect::axes(Val::Px(12.0), Val::Px(8.0)),
+                        width: Val::Px(270.0),
+                        flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(4.0),
+                        padding: UiRect::axes(Val::Px(10.0), Val::Px(8.0)),
                         border: UiRect::all(Val::Px(2.0)),
                         ..default()
                     },
-                    BackgroundColor(Color::srgba(0.06, 0.08, 0.14, 0.88)),
+                    BackgroundColor(Color::srgba(0.06, 0.08, 0.14, 0.90)),
                     BorderColor(Color::srgb(0.45, 0.86, 0.62)),
                 ))
-                .with_children(|b| {
-                    b.spawn((
-                        ImageNode::new(assets.badges[element_badge_index(lead.species().element)].clone()),
-                        Node { width: Val::Px(26.0), height: Val::Px(26.0), ..default() },
-                    ));
-                    b.spawn((
-                        BattlePlayerHudText,
-                        Text::new(format!(
-                            "{} Lv.{}  HP {}/{}  Wick {}/5",
-                            lead.species().name, lead.level, lead.hp, lead.max_hp, battle.player_wick
-                        )),
-                        TextFont { font_size: 13.5, ..default() },
-                        TextColor(Color::WHITE),
-                    ));
-                });
-
-                top.spawn((
-                    Node {
+                .with_children(|card| {
+                    card.spawn(Node {
                         flex_direction: FlexDirection::Row,
                         align_items: AlignItems::Center,
-                        column_gap: Val::Px(8.0),
-                        padding: UiRect::axes(Val::Px(12.0), Val::Px(8.0)),
+                        column_gap: Val::Px(7.0),
+                        ..default()
+                    })
+                    .with_children(|r| {
+                        r.spawn((
+                            BattlePlayerBadgeImg,
+                            ImageNode::new(assets.badges[element_badge_index(lead.species().element)].clone()),
+                            Node { width: Val::Px(24.0), height: Val::Px(24.0), ..default() },
+                        ));
+                        let awk = if lead.is_awakened() { " *" } else { "" };
+                        r.spawn((
+                            BattlePlayerHudText,
+                            Text::new(format!(
+                                "{}{} Lv.{}  HP {}/{}  Wick {}/6",
+                                lead.species().name, awk, lead.level, lead.hp, lead.max_hp, battle.player_wick
+                            )),
+                            TextFont { font_size: 12.5, ..default() },
+                            TextColor(Color::WHITE),
+                        ));
+                    });
+                    // Player HP Bar
+                    card.spawn((
+                        Node { width: Val::Percent(100.0), height: Val::Px(8.0), ..default() },
+                        BackgroundColor(Color::srgb(0.16, 0.18, 0.24)),
+                    ))
+                    .with_children(|bg| {
+                        bg.spawn((
+                            BattlePlayerHpFill,
+                            Node { width: Val::Percent(p_hp_pct), height: Val::Percent(100.0), ..default() },
+                            BackgroundColor(Color::srgb(0.26, 0.88, 0.48)),
+                        ));
+                    });
+                    // Player Wick Bar
+                    card.spawn((
+                        Node { width: Val::Percent(100.0), height: Val::Px(6.0), ..default() },
+                        BackgroundColor(Color::srgb(0.16, 0.16, 0.22)),
+                    ))
+                    .with_children(|bg| {
+                        bg.spawn((
+                            BattlePlayerWickFill,
+                            Node { width: Val::Percent(p_wick_pct), height: Val::Percent(100.0), ..default() },
+                            BackgroundColor(Color::srgb(0.98, 0.78, 0.24)),
+                        ));
+                    });
+                });
+
+                // Enemy Battle Card
+                top.spawn((
+                    Node {
+                        width: Val::Px(285.0),
+                        flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(4.0),
+                        padding: UiRect::axes(Val::Px(10.0), Val::Px(8.0)),
                         border: UiRect::all(Val::Px(2.0)),
                         ..default()
                     },
-                    BackgroundColor(Color::srgba(0.14, 0.07, 0.10, 0.88)),
+                    BackgroundColor(Color::srgba(0.14, 0.07, 0.10, 0.90)),
                     BorderColor(Color::srgb(0.96, 0.56, 0.36)),
                 ))
-                .with_children(|b| {
-                    b.spawn((
-                        ImageNode::new(assets.badges[element_badge_index(battle.enemy.species().element)].clone()),
-                        Node { width: Val::Px(26.0), height: Val::Px(26.0), ..default() },
-                    ));
-                    b.spawn((
-                        BattleEnemyHudText,
-                        Text::new(format!(
-                            "{} Lv.{}  HP {}/{}",
-                            enemy_title, battle.enemy.level, battle.enemy.hp, battle.enemy.max_hp
-                        )),
-                        TextFont { font_size: 13.5, ..default() },
-                        TextColor(Color::WHITE),
+                .with_children(|card| {
+                    card.spawn(Node {
+                        flex_direction: FlexDirection::Row,
+                        align_items: AlignItems::Center,
+                        column_gap: Val::Px(7.0),
+                        ..default()
+                    })
+                    .with_children(|r| {
+                        r.spawn((
+                            ImageNode::new(assets.badges[element_badge_index(battle.enemy.species().element)].clone()),
+                            Node { width: Val::Px(24.0), height: Val::Px(24.0), ..default() },
+                        ));
+                        r.spawn((
+                            BattleEnemyHudText,
+                            Text::new(format!(
+                                "{} Lv.{}  HP {}/{}",
+                                enemy_title, battle.enemy.level, battle.enemy.hp, battle.enemy.max_hp
+                            )),
+                            TextFont { font_size: 12.5, ..default() },
+                            TextColor(Color::WHITE),
+                        ));
+                    });
+                    // Enemy HP Bar
+                    card.spawn((
+                        Node { width: Val::Percent(100.0), height: Val::Px(8.0), ..default() },
+                        BackgroundColor(Color::srgb(0.22, 0.14, 0.16)),
+                    ))
+                    .with_children(|bg| {
+                        bg.spawn((
+                            BattleEnemyHpFill,
+                            Node { width: Val::Percent(e_hp_pct), height: Val::Percent(100.0), ..default() },
+                            BackgroundColor(Color::srgb(0.94, 0.32, 0.28)),
+                        ));
+                    });
+                    card.spawn((
+                        BattleTelegraphText,
+                        Text::new(telegraph_txt),
+                        TextFont { font_size: 11.0, ..default() },
+                        TextColor(Color::srgb(1.0, 0.84, 0.44)),
                     ));
                 });
             });
 
+            // BOTTOM TACTICAL COMMAND PANEL (2x3 Touch-Friendly Grid)
             root.spawn((
                 Node {
                     width: Val::Percent(100.0),
                     flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(8.0),
-                    padding: UiRect::all(Val::Px(12.0)),
+                    row_gap: Val::Px(6.0),
+                    padding: UiRect::all(Val::Px(10.0)),
                     border: UiRect::all(Val::Px(2.0)),
                     ..default()
                 },
-                BackgroundColor(Color::srgba(0.06, 0.07, 0.13, 0.90)),
+                BackgroundColor(Color::srgba(0.06, 0.07, 0.13, 0.92)),
                 BorderColor(Color::srgb(0.90, 0.74, 0.38)),
             ))
             .with_children(|panel| {
                 panel.spawn((
                     BattleLogText,
                     Text::new(battle.log.clone()),
-                    TextFont { font_size: 14.0, ..default() },
+                    TextFont { font_size: 13.5, ..default() },
                     TextColor(Color::srgb(0.98, 0.94, 0.84)),
                 ));
 
+                // Row 1: Primary Combat & Binding
                 panel
                     .spawn(Node {
                         width: Val::Percent(100.0),
                         flex_direction: FlexDirection::Row,
                         justify_content: JustifyContent::SpaceBetween,
-                        column_gap: Val::Px(10.0),
+                        column_gap: Val::Px(8.0),
                         ..default()
                     })
                     .with_children(|row| {
                         spawn_battle_btn(row, BattleButtonKind::Signature, format!("{} (2 Wick)", lead.species().signature.name), Color::srgb(0.68, 0.24, 0.16));
                         spawn_battle_btn(row, BattleButtonKind::Basic, format!("{} (0 Wick)", lead.species().basic.name), Color::srgb(0.18, 0.42, 0.56));
-                        spawn_battle_btn(row, BattleButtonKind::Bind, format!("Bind Spirit ({})", game.wicks), Color::srgb(0.68, 0.50, 0.14));
-                        spawn_battle_btn(row, BattleButtonKind::FocusOrExit, format!("Focus/Heal ({})", game.herbs), Color::srgb(0.22, 0.46, 0.30));
+                        spawn_battle_btn(row, BattleButtonKind::Bind, format!("Bind Spirit ({})", game.wicks), Color::srgb(0.66, 0.48, 0.14));
+                    });
+
+                // Row 2: Support, Party Switch & Flee
+                panel
+                    .spawn(Node {
+                        width: Val::Percent(100.0),
+                        flex_direction: FlexDirection::Row,
+                        justify_content: JustifyContent::SpaceBetween,
+                        column_gap: Val::Px(8.0),
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        spawn_battle_btn(row, BattleButtonKind::FocusOrExit, format!("Focus/Herb ({})", game.herbs), Color::srgb(0.22, 0.46, 0.30));
+                        spawn_battle_btn(row, BattleButtonKind::SwitchKindred, format!("Switch ({}/{})", game.alive_party_count(), game.party.len()), Color::srgb(0.32, 0.28, 0.56));
+                        spawn_battle_btn(row, BattleButtonKind::Flee, "Flee".to_string(), Color::srgb(0.32, 0.32, 0.38));
                     });
             });
         });
+}
+
+fn battle_telegraph_line(battle: &BattleState, sig_mult: f32) -> String {
+    let eff = if sig_mult > 1.1 {
+        "Sig: Resonant 1.5x"
+    } else if sig_mult < 0.9 {
+        "Sig: Resisted 0.65x"
+    } else {
+        "Sig: Neutral 1.0x"
+    };
+    if battle.enemy_charging_signature() {
+        format!("! CHARGING SIGNATURE  |  {}", eff)
+    } else {
+        format!("Basic Intent  |  {}", eff)
+    }
 }
 
 fn spawn_battle_btn(parent: &mut ChildBuilder, kind: BattleButtonKind, label: String, bg: Color) {
@@ -2280,7 +2697,8 @@ fn spawn_battle_btn(parent: &mut ChildBuilder, kind: BattleButtonKind, label: St
             Button,
             Node {
                 flex_grow: 1.0,
-                padding: UiRect::axes(Val::Px(10.0), Val::Px(11.0)),
+                min_height: Val::Px(42.0),
+                padding: UiRect::axes(Val::Px(8.0), Val::Px(9.0)),
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
                 border: UiRect::all(Val::Px(2.0)),
@@ -2293,7 +2711,7 @@ fn spawn_battle_btn(parent: &mut ChildBuilder, kind: BattleButtonKind, label: St
             btn.spawn((
                 BattleButtonLabel(kind),
                 Text::new(label),
-                TextFont { font_size: 13.0, ..default() },
+                TextFont { font_size: 12.5, ..default() },
                 TextColor(Color::WHITE),
             ));
         });
@@ -2301,12 +2719,18 @@ fn spawn_battle_btn(parent: &mut ChildBuilder, kind: BattleButtonKind, label: St
 
 fn handle_battle_buttons(
     mut interaction_q: Query<(&Interaction, &BattleButtonKind), Changed<Interaction>>,
+    assets: Res<StudioAssets>,
     mut game: ResMut<GameData>,
     mut next_state: ResMut<NextState<GameScreen>>,
-    mut p_hud_q: Query<&mut Text, (With<BattlePlayerHudText>, Without<BattleEnemyHudText>, Without<BattleLogText>, Without<BattleButtonLabel>)>,
-    mut e_hud_q: Query<&mut Text, (With<BattleEnemyHudText>, Without<BattlePlayerHudText>, Without<BattleLogText>, Without<BattleButtonLabel>)>,
-    mut log_q: Query<&mut Text, (With<BattleLogText>, Without<BattlePlayerHudText>, Without<BattleEnemyHudText>, Without<BattleButtonLabel>)>,
-    mut lbl_q: Query<(&BattleButtonLabel, &mut Text), (Without<BattlePlayerHudText>, Without<BattleEnemyHudText>, Without<BattleLogText>)>,
+    mut p_hud_q: Query<&mut Text, (With<BattlePlayerHudText>, Without<BattleEnemyHudText>, Without<BattleLogText>, Without<BattleTelegraphText>, Without<BattleButtonLabel>)>,
+    mut e_hud_q: Query<&mut Text, (With<BattleEnemyHudText>, Without<BattlePlayerHudText>, Without<BattleLogText>, Without<BattleTelegraphText>, Without<BattleButtonLabel>)>,
+    mut log_q: Query<&mut Text, (With<BattleLogText>, Without<BattlePlayerHudText>, Without<BattleEnemyHudText>, Without<BattleTelegraphText>, Without<BattleButtonLabel>)>,
+    mut tele_q: Query<&mut Text, (With<BattleTelegraphText>, Without<BattlePlayerHudText>, Without<BattleEnemyHudText>, Without<BattleLogText>, Without<BattleButtonLabel>)>,
+    mut lbl_q: Query<(&BattleButtonLabel, &mut Text), (Without<BattlePlayerHudText>, Without<BattleEnemyHudText>, Without<BattleLogText>, Without<BattleTelegraphText>)>,
+    mut p_hp_q: Query<&mut Node, (With<BattlePlayerHpFill>, Without<BattlePlayerWickFill>, Without<BattleEnemyHpFill>)>,
+    mut p_wk_q: Query<&mut Node, (With<BattlePlayerWickFill>, Without<BattlePlayerHpFill>, Without<BattleEnemyHpFill>)>,
+    mut e_hp_q: Query<&mut Node, (With<BattleEnemyHpFill>, Without<BattlePlayerHpFill>, Without<BattlePlayerWickFill>)>,
+    mut p_badge_q: Query<&mut ImageNode, With<BattlePlayerBadgeImg>>,
 ) {
     let mut clicked = None;
     for (interaction, kind) in &mut interaction_q {
@@ -2321,24 +2745,85 @@ fn handle_battle_buttons(
     let finished = game.battle.as_ref().map(|b| b.outcome != BattleOutcome::Ongoing).unwrap_or(true);
 
     if finished {
+        let mut go_victory = false;
         if let Some(battle) = game.battle.take() {
-            if battle.outcome == BattleOutcome::Victory && game.active_boss_id.is_some() {
-                game.bosses_defeated = (game.bosses_defeated + 1).min(3);
-            }
-            if battle.outcome == BattleOutcome::Bound && game.party.len() < 6 {
-                let mut caught = battle.enemy;
-                caught.heal_full();
-                game.party.push(caught);
-            } else if battle.outcome == BattleOutcome::Defeat {
-                for k in &mut game.party {
-                    k.heal_full();
+            match battle.outcome {
+                BattleOutcome::Victory => {
+                    game.battles_won = game.battles_won.saturating_add(1);
+                    if game.active_boss_id.is_some() {
+                        game.bosses_defeated = (game.bosses_defeated + 1).min(3);
+                        if game.bosses_defeated >= 3 && !game.victory_shown {
+                            game.victory_shown = true;
+                            go_victory = true;
+                        }
+                    } else if battle.is_rival {
+                        game.rival_defeated = true;
+                    }
                 }
-                game.player_pos = PLAYER_SPAWN;
+                BattleOutcome::Bound => {
+                    game.battles_won = game.battles_won.saturating_add(1);
+                    game.mark_codex_bound(battle.enemy.species_id);
+                    if game.party.len() < 6 {
+                        let mut caught = battle.enemy;
+                        caught.heal_full();
+                        game.party.push(caught);
+                    }
+                }
+                BattleOutcome::Defeat => {
+                    for k in &mut game.party {
+                        k.heal_full();
+                    }
+                    game.lead_idx = 0;
+                    game.player_pos = PLAYER_SPAWN;
+                }
+                BattleOutcome::Fled | BattleOutcome::Ongoing => {}
             }
         }
         game.active_boss_id = None;
         game.battle_vfx = None;
-        next_state.set(GameScreen::Overworld);
+        game.camera_shake = 0.0;
+        let _ = save_game_to_disk(&game);
+        if go_victory {
+            next_state.set(GameScreen::Victory);
+        } else {
+            next_state.set(GameScreen::Overworld);
+        }
+        return;
+    }
+
+    // Handle mid-battle Switch Kindred cleanly without losing your turn!
+    if matches!(kind, BattleButtonKind::SwitchKindred) {
+        if let Some(new_idx) = game.switch_to_next_healthy() {
+            let lead = game.party[new_idx].clone();
+            if let Some(mut battle) = game.battle.take() {
+                battle.log = format!("Switched to {} (Lv.{})! Ready to strike!", lead.species().name, lead.level);
+                let enemy_title = game.active_boss_id.map(|id| boss_display_name(id).to_string());
+                sync_battle_hud(
+                    &lead,
+                    &battle,
+                    &enemy_title,
+                    game.wicks,
+                    game.herbs,
+                    game.alive_party_count(),
+                    game.party.len(),
+                    false,
+                    &assets,
+                    &mut p_hud_q,
+                    &mut e_hud_q,
+                    &mut log_q,
+                    &mut tele_q,
+                    &mut lbl_q,
+                    &mut p_hp_q,
+                    &mut p_wk_q,
+                    &mut e_hp_q,
+                    &mut p_badge_q,
+                );
+                game.battle = Some(battle);
+            }
+            game.battle_vfx = Some((BattleVfxKind::HealAura, Vec2::new(-138.0, -24.0), 0.45));
+        } else if let Ok(mut t) = log_q.get_single_mut() {
+            **t = "No other healthy Kindred available to switch!".to_string();
+        }
         return;
     }
 
@@ -2347,15 +2832,16 @@ fn handle_battle_buttons(
         BattleButtonKind::Basic => BattleAction::Basic,
         BattleButtonKind::Bind => BattleAction::Bind,
         BattleButtonKind::FocusOrExit => BattleAction::Focus,
+        BattleButtonKind::Flee => BattleAction::Flee,
+        BattleButtonKind::SwitchKindred => unreachable!(),
     };
 
     let mut wicks = game.wicks;
     let mut herbs = game.herbs;
-    let lead_idx = game.lead_idx.min(game.party.len().saturating_sub(1));
+    let mut lead_idx = game.lead_idx.min(game.party.len().saturating_sub(1));
     let mut lead = game.party[lead_idx].clone();
     let old_level = lead.level;
 
-    // Using Focus with a Healing Herb also restores 35% HP!
     let mut used_herb = false;
     if matches!(action, BattleAction::Focus) && herbs > 0 && lead.hp < lead.max_hp {
         herbs -= 1;
@@ -2365,16 +2851,30 @@ fn handle_battle_buttons(
 
     let (mut hit_e, mut hit_p, mut do_swirl) = (false, false, false);
     let mut vfx_trigger: Option<(BattleVfxKind, Vec2)> = None;
+    let enemy_title = game.active_boss_id.map(|id| boss_display_name(id).to_string());
 
-    let enemy_title = game
-        .active_boss_id
-        .map(|id| boss_display_name(id).to_string());
-
-    if let Some(battle) = &mut game.battle {
+    if let Some(mut battle) = game.battle.take() {
         let (hit_enemy, hit_player, bound_ok) = battle.execute_turn(&mut lead, &mut wicks, action);
         hit_e = hit_enemy;
         hit_p = hit_player;
         do_swirl = bound_ok || matches!(action, BattleAction::Bind);
+
+        // Save lead back first so auto-switch sees updated HP
+        game.party[lead_idx] = lead.clone();
+
+        // Multi-Kindred Auto-Switch on Faint!
+        if battle.outcome == BattleOutcome::Defeat {
+            if let Some(next_idx) = game.switch_to_next_healthy() {
+                let fainted_name = lead.species().name;
+                lead_idx = next_idx;
+                lead = game.party[lead_idx].clone();
+                battle.outcome = BattleOutcome::Ongoing;
+                battle.log = format!(
+                    "{} fainted! Sent out {} (Lv.{})!",
+                    fainted_name, lead.species().name, lead.level
+                );
+            }
+        }
 
         if lead.level > old_level {
             vfx_trigger = Some((BattleVfxKind::LevelUp, Vec2::new(-138.0, -18.0)));
@@ -2393,44 +2893,38 @@ fn handle_battle_buttons(
             vfx_trigger = Some((BattleVfxKind::from_element(battle.enemy.species().element), Vec2::new(-138.0, -24.0)));
         }
 
-        if let Ok(mut t) = p_hud_q.get_single_mut() {
-            **t = format!(
-                "{} Lv.{}  HP {}/{}  Wick {}/5",
-                lead.species().name, lead.level, lead.hp, lead.max_hp, battle.player_wick
-            );
-        }
-        if let Ok(mut t) = e_hud_q.get_single_mut() {
-            let etitle = enemy_title.unwrap_or_else(|| battle.enemy.species().name.to_string());
-            **t = format!(
-                "{} Lv.{}  HP {}/{}",
-                etitle, battle.enemy.level, battle.enemy.hp, battle.enemy.max_hp
-            );
-        }
-        if let Ok(mut t) = log_q.get_single_mut() {
-            if used_herb {
-                **t = format!("Used Fen Herb (+HP)! {}", battle.log);
-            } else {
-                **t = battle.log.clone();
-            }
-        }
-        for (bl, mut txt) in &mut lbl_q {
-            if battle.outcome != BattleOutcome::Ongoing {
-                **txt = "Return to Oakhaven Fen".to_string();
-            } else if matches!(bl.0, BattleButtonKind::Bind) {
-                **txt = format!("Bind Spirit ({})", wicks);
-            } else if matches!(bl.0, BattleButtonKind::FocusOrExit) {
-                **txt = format!("Focus/Heal ({})", herbs);
-            }
-        }
+        sync_battle_hud(
+            &lead,
+            &battle,
+            &enemy_title,
+            wicks,
+            herbs,
+            game.alive_party_count(),
+            game.party.len(),
+            used_herb,
+            &assets,
+            &mut p_hud_q,
+            &mut e_hud_q,
+            &mut log_q,
+            &mut tele_q,
+            &mut lbl_q,
+            &mut p_hp_q,
+            &mut p_wk_q,
+            &mut e_hp_q,
+            &mut p_badge_q,
+        );
+        game.battle = Some(battle);
     }
 
     if hit_e {
         game.enemy_flash = 1.0;
         game.player_attack_anim = 0.55;
+        game.camera_shake = 0.25;
     }
     if hit_p {
         game.player_flash = 1.0;
         game.enemy_attack_anim = 0.55;
+        game.camera_shake = 0.32;
     }
     if do_swirl {
         game.bind_swirl = 1.0;
@@ -2443,16 +2937,91 @@ fn handle_battle_buttons(
     game.herbs = herbs;
 }
 
+#[allow(clippy::too_many_arguments)]
+fn sync_battle_hud(
+    lead: &KindredInstance,
+    battle: &BattleState,
+    enemy_title: &Option<String>,
+    wicks: u8,
+    herbs: u8,
+    alive_cnt: usize,
+    total_cnt: usize,
+    used_herb: bool,
+    assets: &StudioAssets,
+    p_hud_q: &mut Query<&mut Text, (With<BattlePlayerHudText>, Without<BattleEnemyHudText>, Without<BattleLogText>, Without<BattleTelegraphText>, Without<BattleButtonLabel>)>,
+    e_hud_q: &mut Query<&mut Text, (With<BattleEnemyHudText>, Without<BattlePlayerHudText>, Without<BattleLogText>, Without<BattleTelegraphText>, Without<BattleButtonLabel>)>,
+    log_q: &mut Query<&mut Text, (With<BattleLogText>, Without<BattlePlayerHudText>, Without<BattleEnemyHudText>, Without<BattleTelegraphText>, Without<BattleButtonLabel>)>,
+    tele_q: &mut Query<&mut Text, (With<BattleTelegraphText>, Without<BattlePlayerHudText>, Without<BattleEnemyHudText>, Without<BattleLogText>, Without<BattleButtonLabel>)>,
+    lbl_q: &mut Query<(&BattleButtonLabel, &mut Text), (Without<BattlePlayerHudText>, Without<BattleEnemyHudText>, Without<BattleLogText>, Without<BattleTelegraphText>)>,
+    p_hp_q: &mut Query<&mut Node, (With<BattlePlayerHpFill>, Without<BattlePlayerWickFill>, Without<BattleEnemyHpFill>)>,
+    p_wk_q: &mut Query<&mut Node, (With<BattlePlayerWickFill>, Without<BattlePlayerHpFill>, Without<BattleEnemyHpFill>)>,
+    e_hp_q: &mut Query<&mut Node, (With<BattleEnemyHpFill>, Without<BattlePlayerHpFill>, Without<BattlePlayerWickFill>)>,
+    p_badge_q: &mut Query<&mut ImageNode, With<BattlePlayerBadgeImg>>,
+) {
+    let awk = if lead.is_awakened() { " *" } else { "" };
+    if let Ok(mut t) = p_hud_q.get_single_mut() {
+        **t = format!(
+            "{}{} Lv.{}  HP {}/{}  Wick {}/6",
+            lead.species().name, awk, lead.level, lead.hp, lead.max_hp, battle.player_wick
+        );
+    }
+    if let Ok(mut b) = p_badge_q.get_single_mut() {
+        b.image = assets.badges[element_badge_index(lead.species().element)].clone();
+    }
+    if let Ok(mut n) = p_hp_q.get_single_mut() {
+        n.width = Val::Percent((lead.hp as f32 / lead.max_hp.max(1) as f32 * 100.0).clamp(0.0, 100.0));
+    }
+    if let Ok(mut n) = p_wk_q.get_single_mut() {
+        n.width = Val::Percent((battle.player_wick as f32 / 6.0 * 100.0).clamp(0.0, 100.0));
+    }
+    if let Ok(mut t) = e_hud_q.get_single_mut() {
+        let etitle = enemy_title.clone().unwrap_or_else(|| battle.enemy.species().name.to_string());
+        **t = format!(
+            "{} Lv.{}  HP {}/{}",
+            etitle, battle.enemy.level, battle.enemy.hp, battle.enemy.max_hp
+        );
+    }
+    if let Ok(mut n) = e_hp_q.get_single_mut() {
+        n.width = Val::Percent((battle.enemy.hp as f32 / battle.enemy.max_hp.max(1) as f32 * 100.0).clamp(0.0, 100.0));
+    }
+    if let Ok(mut t) = tele_q.get_single_mut() {
+        let mult = lead.species().signature.element.effectiveness(battle.enemy.species().element);
+        **t = battle_telegraph_line(battle, mult);
+    }
+    if let Ok(mut t) = log_q.get_single_mut() {
+        if used_herb {
+            **t = format!("Used Fen Herb (+HP)! {}", battle.log);
+        } else {
+            **t = battle.log.clone();
+        }
+    }
+    for (bl, mut txt) in lbl_q.iter_mut() {
+        if battle.outcome != BattleOutcome::Ongoing {
+            **txt = "Continue".to_string();
+        } else {
+            match bl.0 {
+                BattleButtonKind::Signature => **txt = format!("{} (2 Wick)", lead.species().signature.name),
+                BattleButtonKind::Basic => **txt = format!("{} (0 Wick)", lead.species().basic.name),
+                BattleButtonKind::Bind => **txt = format!("Bind Spirit ({})", wicks),
+                BattleButtonKind::FocusOrExit => **txt = format!("Focus/Herb ({})", herbs),
+                BattleButtonKind::SwitchKindred => **txt = format!("Switch ({}/{})", alive_cnt, total_cnt),
+                BattleButtonKind::Flee => **txt = "Flee".to_string(),
+            }
+        }
+    }
+}
+
 fn animate_battle_sprites(
     time: Res<Time>,
     assets: Res<StudioAssets>,
     mut game: ResMut<GameData>,
-    mut p_q: Query<(&MeshMaterial2d<LanternWorldMaterial>, &mut Transform), (With<BattlePlayerSprite>, Without<BattleEnemySprite>, Without<BattleVfxSprite>)>,
-    mut e_q: Query<(&MeshMaterial2d<LanternWorldMaterial>, &mut Transform), (With<BattleEnemySprite>, Without<BattlePlayerSprite>, Without<BattleVfxSprite>)>,
-    mut vfx_q: Query<(&MeshMaterial2d<LanternWorldMaterial>, &mut Transform, &mut Visibility), (With<BattleVfxSprite>, Without<BattlePlayerSprite>, Without<BattleEnemySprite>)>,
+    mut p_q: Query<(&MeshMaterial2d<LanternWorldMaterial>, &mut Transform), (With<BattlePlayerSprite>, Without<BattleEnemySprite>, Without<BattleVfxSprite>, Without<Camera2d>)>,
+    mut e_q: Query<(&MeshMaterial2d<LanternWorldMaterial>, &mut Transform), (With<BattleEnemySprite>, Without<BattlePlayerSprite>, Without<BattleVfxSprite>, Without<Camera2d>)>,
+    mut vfx_q: Query<(&MeshMaterial2d<LanternWorldMaterial>, &mut Transform, &mut Visibility), (With<BattleVfxSprite>, Without<BattlePlayerSprite>, Without<BattleEnemySprite>, Without<Camera2d>)>,
+    mut cam_q: Query<&mut Transform, (With<Camera2d>, Without<BattlePlayerSprite>, Without<BattleEnemySprite>, Without<BattleVfxSprite>)>,
     mut materials: ResMut<Assets<LanternWorldMaterial>>,
 ) {
-    let dt = time.delta_secs();
+    let dt = time.delta_secs().min(0.05);
     let t = time.elapsed_secs();
 
     game.enemy_flash = (game.enemy_flash - dt * 3.2).max(0.0);
@@ -2460,6 +3029,18 @@ fn animate_battle_sprites(
     game.bind_swirl = (game.bind_swirl - dt * 1.4).max(0.0);
     game.player_attack_anim = (game.player_attack_anim - dt).max(0.0);
     game.enemy_attack_anim = (game.enemy_attack_anim - dt).max(0.0);
+    game.camera_shake = (game.camera_shake - dt).max(0.0);
+
+    if let Ok(mut cam_tr) = cam_q.get_single_mut() {
+        if game.camera_shake > 0.0 {
+            let mag = game.camera_shake * 16.0;
+            cam_tr.translation.x = (t * 64.0).sin() * mag;
+            cam_tr.translation.y = (t * 53.0).cos() * mag * 0.7;
+        } else {
+            cam_tr.translation.x = 0.0;
+            cam_tr.translation.y = 0.0;
+        }
+    }
 
     let lead_row = game.lead().species_id.min(5);
     let enemy_species_row = game.battle.as_ref().map(|b| b.enemy.species_id.min(5)).unwrap_or(0);
@@ -2505,7 +3086,6 @@ fn animate_battle_sprites(
         }
     }
 
-    // Update Active Elemental / Combat VFX Overlay
     if let Ok((mat_h, mut tr, mut vis)) = vfx_q.get_single_mut() {
         if let Some((kind, pos, rem)) = &mut game.battle_vfx {
             *rem -= dt;
@@ -2528,6 +3108,451 @@ fn animate_battle_sprites(
             }
         } else {
             *vis = Visibility::Hidden;
+        }
+    }
+}
+
+// ── LANTERN GRIMOIRE (PARTY / CODEX / JOURNEY & SAVE MENU) ───────────────────
+fn handle_overworld_menu_button(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut btn_q: Query<&Interaction, (Changed<Interaction>, With<OpenMenuButton>)>,
+    mut game: ResMut<GameData>,
+    mut next_state: ResMut<NextState<GameScreen>>,
+) {
+    let mut open = keys.just_pressed(KeyCode::KeyM) || keys.just_pressed(KeyCode::Escape);
+    for interaction in &mut btn_q {
+        if *interaction == Interaction::Pressed {
+            open = true;
+        }
+    }
+    if open && game.active_dialogue.is_none() {
+        game.menu_status_msg.clear();
+        game.menu_dirty = false;
+        next_state.set(GameScreen::Menu);
+    }
+}
+
+fn spawn_menu_ui(mut commands: Commands, assets: Res<StudioAssets>, game: Res<GameData>) {
+    build_menu_tree(&mut commands, &assets, &game);
+}
+
+fn refresh_menu_if_dirty(
+    mut commands: Commands,
+    assets: Res<StudioAssets>,
+    mut game: ResMut<GameData>,
+    root_q: Query<Entity, With<MenuUiRoot>>,
+) {
+    if !game.menu_dirty {
+        return;
+    }
+    game.menu_dirty = false;
+    for e in &root_q {
+        commands.entity(e).despawn_recursive();
+    }
+    build_menu_tree(&mut commands, &assets, &game);
+}
+
+fn build_menu_tree(commands: &mut Commands, assets: &StudioAssets, game: &GameData) {
+    commands
+        .spawn((
+            MenuUiRoot,
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                padding: UiRect::all(Val::Px(14.0)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.03, 0.04, 0.08, 0.84)),
+        ))
+        .with_children(|bg| {
+            bg.spawn((
+                Node {
+                    width: Val::Percent(92.0),
+                    max_width: Val::Px(740.0),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(10.0),
+                    padding: UiRect::all(Val::Px(14.0)),
+                    border: UiRect::all(Val::Px(2.0)),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.07, 0.08, 0.14, 0.96)),
+                BorderColor(Color::srgb(0.92, 0.76, 0.40)),
+            ))
+            .with_children(|panel| {
+                // Header + Tabs + Close
+                panel
+                    .spawn(Node {
+                        width: Val::Percent(100.0),
+                        justify_content: JustifyContent::SpaceBetween,
+                        align_items: AlignItems::Center,
+                        column_gap: Val::Px(8.0),
+                        ..default()
+                    })
+                    .with_children(|bar| {
+                        bar.spawn((
+                            Text::new("LANTERN GRIMOIRE"),
+                            TextFont { font_size: 18.0, ..default() },
+                            TextColor(Color::srgb(1.0, 0.86, 0.46)),
+                        ));
+                        bar.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(6.0), ..default() })
+                            .with_children(|tabs| {
+                                spawn_menu_btn(tabs, MenuAction::Tab(MenuTab::Party), "Party", game.menu_tab == MenuTab::Party);
+                                spawn_menu_btn(tabs, MenuAction::Tab(MenuTab::Codex), "Codex", game.menu_tab == MenuTab::Codex);
+                                spawn_menu_btn(tabs, MenuAction::Tab(MenuTab::Journey), "Journey", game.menu_tab == MenuTab::Journey);
+                                spawn_menu_btn(tabs, MenuAction::Close, "Resume", false);
+                            });
+                    });
+
+                if !game.menu_status_msg.is_empty() {
+                    panel.spawn((
+                        Text::new(game.menu_status_msg.clone()),
+                        TextFont { font_size: 12.5, ..default() },
+                        TextColor(Color::srgb(0.46, 0.96, 0.62)),
+                    ));
+                }
+
+                match game.menu_tab {
+                    MenuTab::Party => {
+                        panel.spawn((
+                            Text::new(format!(
+                                "Active Party ({}/6)  |  Soul Wicks: {}  |  Fen Herbs: {}",
+                                game.party.len(), game.wicks, game.herbs
+                            )),
+                            TextFont { font_size: 13.0, ..default() },
+                            TextColor(Color::srgb(0.82, 0.90, 0.96)),
+                        ));
+                        for (idx, k) in game.party.iter().enumerate() {
+                            let is_lead = idx == game.lead_idx;
+                            let sp = k.species();
+                            let awk = if k.is_awakened() { " [Awakened]" } else { "" };
+                            panel
+                                .spawn((
+                                    Node {
+                                        width: Val::Percent(100.0),
+                                        flex_direction: FlexDirection::Row,
+                                        justify_content: JustifyContent::SpaceBetween,
+                                        align_items: AlignItems::Center,
+                                        padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
+                                        border: UiRect::all(Val::Px(1.5)),
+                                        ..default()
+                                    },
+                                    BackgroundColor(if is_lead {
+                                        Color::srgba(0.14, 0.22, 0.16, 0.92)
+                                    } else {
+                                        Color::srgba(0.10, 0.11, 0.18, 0.92)
+                                    }),
+                                    BorderColor(if is_lead {
+                                        Color::srgb(0.96, 0.80, 0.36)
+                                    } else {
+                                        Color::srgb(0.36, 0.42, 0.56)
+                                    }),
+                                ))
+                                .with_children(|row| {
+                                    row.spawn(Node {
+                                        flex_direction: FlexDirection::Row,
+                                        align_items: AlignItems::Center,
+                                        column_gap: Val::Px(8.0),
+                                        ..default()
+                                    })
+                                    .with_children(|left| {
+                                        left.spawn((
+                                            ImageNode::new(assets.portraits[k.species_id.min(5)].clone()),
+                                            Node { width: Val::Px(34.0), height: Val::Px(34.0), ..default() },
+                                        ));
+                                        left.spawn((
+                                            ImageNode::new(assets.badges[element_badge_index(sp.element)].clone()),
+                                            Node { width: Val::Px(20.0), height: Val::Px(20.0), ..default() },
+                                        ));
+                                        left.spawn((
+                                            Text::new(format!(
+                                                "{}{} Lv.{}  HP {}/{}  XP {}/{}",
+                                                sp.name, awk, k.level, k.hp, k.max_hp, k.xp, k.xp_to_next_level()
+                                            )),
+                                            TextFont { font_size: 12.5, ..default() },
+                                            TextColor(Color::WHITE),
+                                        ));
+                                    });
+                                    row.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(6.0), ..default() })
+                                        .with_children(|acts| {
+                                            if !is_lead && k.hp > 0 {
+                                                spawn_menu_btn(acts, MenuAction::SetLead(idx), "Set Lead", false);
+                                            } else if is_lead {
+                                                acts.spawn((
+                                                    Text::new("LEAD"),
+                                                    TextFont { font_size: 11.5, ..default() },
+                                                    TextColor(Color::srgb(1.0, 0.86, 0.42)),
+                                                ));
+                                            }
+                                            if k.hp < k.max_hp && game.herbs > 0 {
+                                                spawn_menu_btn(acts, MenuAction::HealMember(idx), "Heal (+Herb)", false);
+                                            }
+                                        });
+                                });
+                        }
+                    }
+                    MenuTab::Codex => {
+                        panel.spawn((
+                            Text::new(format!(
+                                "Kindred Codex: {}/8 Species Bound  |  Mythic Guardians: {}/3 Vanquished",
+                                game.codex_count(), game.bosses_defeated
+                            )),
+                            TextFont { font_size: 13.0, ..default() },
+                            TextColor(Color::srgb(0.84, 0.92, 0.98)),
+                        ));
+                        for (i, sp) in SPECIES.iter().enumerate() {
+                            let bound = (game.codex_bound_mask & (1u16 << i)) != 0;
+                            let line = if bound {
+                                format!("#{} {} ({}) — Sig: {} [BOUND]", i + 1, sp.name, sp.element.name(), sp.signature.name)
+                            } else {
+                                format!("#{} ??? ({}) — Unbound in Oakhaven Reeds", i + 1, sp.element.name())
+                            };
+                            panel.spawn((
+                                Text::new(line),
+                                TextFont { font_size: 12.0, ..default() },
+                                TextColor(if bound { Color::srgb(0.72, 0.96, 0.78) } else { Color::srgb(0.56, 0.62, 0.72) }),
+                            ));
+                        }
+                        let g_line = format!(
+                            "Guardians: [{}] Hollow Stag  |  [{}] Umbral Moth  |  [{}] Cinder Drake",
+                            if game.bosses_defeated >= 1 { "X" } else { " " },
+                            if game.bosses_defeated >= 2 { "X" } else { " " },
+                            if game.bosses_defeated >= 3 { "X" } else { " " },
+                        );
+                        panel.spawn((
+                            Text::new(g_line),
+                            TextFont { font_size: 12.5, ..default() },
+                            TextColor(Color::srgb(1.0, 0.82, 0.46)),
+                        ));
+                    }
+                    MenuTab::Journey => {
+                        let chests = usize::from(game.chests_opened[0]) + usize::from(game.chests_opened[1]);
+                        panel.spawn((
+                            Text::new(format!(
+                                "Battles Won: {}  |  Codex: {}/8  |  Guardians: {}/3  |  Chests: {}/2",
+                                game.battles_won, game.codex_count(), game.bosses_defeated, chests
+                            )),
+                            TextFont { font_size: 13.5, ..default() },
+                            TextColor(Color::WHITE),
+                        ));
+                        panel.spawn((
+                            Text::new("Controls: D-Pad / WASD to move  |  Action (A/Space) to talk, open chests & enter trials  |  Lantern (L) to pulse & cycle lead  |  Menu (M/Esc) for Grimoire."),
+                            TextFont { font_size: 12.0, ..default() },
+                            TextColor(Color::srgb(0.78, 0.86, 0.94)),
+                        ));
+                        panel.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(10.0), margin: UiRect::top(Val::Px(6.0)), ..default() })
+                            .with_children(|row| {
+                                spawn_menu_btn(row, MenuAction::SaveNow, "Save Journey Now", true);
+                                spawn_menu_btn(row, MenuAction::ReturnTitle, "Return to Title", false);
+                            });
+                    }
+                }
+            });
+        });
+}
+
+fn spawn_menu_btn(parent: &mut ChildBuilder, action: MenuAction, label: &str, active: bool) {
+    parent
+        .spawn((
+            action,
+            Button,
+            Node {
+                padding: UiRect::axes(Val::Px(12.0), Val::Px(7.0)),
+                border: UiRect::all(Val::Px(1.5)),
+                ..default()
+            },
+            BackgroundColor(if active {
+                Color::srgba(0.32, 0.24, 0.08, 0.96)
+            } else {
+                Color::srgba(0.14, 0.16, 0.24, 0.96)
+            }),
+            BorderColor(if active {
+                Color::srgb(1.0, 0.84, 0.40)
+            } else {
+                Color::srgb(0.55, 0.62, 0.74)
+            }),
+        ))
+        .with_children(|b| {
+            b.spawn((
+                Text::new(label.to_string()),
+                TextFont { font_size: 12.0, ..default() },
+                TextColor(Color::WHITE),
+            ));
+        });
+}
+
+fn handle_menu_buttons(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut btn_q: Query<(&Interaction, &MenuAction), Changed<Interaction>>,
+    mut game: ResMut<GameData>,
+    mut next_state: ResMut<NextState<GameScreen>>,
+) {
+    if keys.just_pressed(KeyCode::Escape) || keys.just_pressed(KeyCode::KeyM) {
+        next_state.set(GameScreen::Overworld);
+        return;
+    }
+    for (interaction, action) in &mut btn_q {
+        if *interaction != Interaction::Pressed {
+            continue;
+        }
+        match *action {
+            MenuAction::Close => {
+                next_state.set(GameScreen::Overworld);
+                return;
+            }
+            MenuAction::Tab(t) => {
+                game.menu_tab = t;
+                game.menu_dirty = true;
+            }
+            MenuAction::SetLead(idx) => {
+                if idx < game.party.len() && game.party[idx].hp > 0 {
+                    game.lead_idx = idx;
+                    let name = game.party[idx].species().name;
+                    game.menu_status_msg = format!("{} is now your Lead Kindred!", name);
+                    let _ = save_game_to_disk(&game);
+                    game.menu_dirty = true;
+                }
+            }
+            MenuAction::HealMember(idx) => {
+                if idx < game.party.len() && game.herbs > 0 && game.party[idx].hp < game.party[idx].max_hp {
+                    game.herbs -= 1;
+                    let heal = (game.party[idx].max_hp / 2).max(20);
+                    let max_hp = game.party[idx].max_hp;
+                    game.party[idx].hp = (game.party[idx].hp + heal).min(max_hp);
+                    let name = game.party[idx].species().name;
+                    game.menu_status_msg = format!("Healed {} with a Fen Herb!", name);
+                    let _ = save_game_to_disk(&game);
+                    game.menu_dirty = true;
+                }
+            }
+            MenuAction::SaveNow => {
+                let ok = save_game_to_disk(&game);
+                game.menu_status_msg = if ok {
+                    "Journey saved cleanly to device storage!".to_string()
+                } else {
+                    "Save written to session memory.".to_string()
+                };
+                game.menu_dirty = true;
+            }
+            MenuAction::ReturnTitle => {
+                let _ = save_game_to_disk(&game);
+                next_state.set(GameScreen::Title);
+                return;
+            }
+        }
+    }
+}
+
+// ── VICTORY / CROWNED LANTERNKEEPER FINALE SCREEN ────────────────────────────
+fn spawn_victory_ui(mut commands: Commands, assets: Res<StudioAssets>, game: Res<GameData>) {
+    commands
+        .spawn((
+            VictoryUiRoot,
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(12.0),
+                padding: UiRect::all(Val::Px(20.0)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.05, 0.06, 0.11, 0.90)),
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Text::new("CROWNED LANTERNKEEPER"),
+                TextFont { font_size: 38.0, ..default() },
+                TextColor(Color::srgb(1.0, 0.86, 0.42)),
+            ));
+            root.spawn((
+                Text::new("All 3 Mythic Guardians of Oakhaven Fen have been vanquished!"),
+                TextFont { font_size: 16.0, ..default() },
+                TextColor(Color::srgb(0.86, 0.94, 0.98)),
+            ));
+            root.spawn((
+                Text::new(format!(
+                    "Battles Won: {}  |  Kindred Codex: {}/8  |  Party Size: {}",
+                    game.battles_won, game.codex_count(), game.party.len()
+                )),
+                TextFont { font_size: 14.5, ..default() },
+                TextColor(Color::srgb(0.68, 0.96, 0.76)),
+            ));
+
+            root.spawn(Node {
+                flex_direction: FlexDirection::Row,
+                column_gap: Val::Px(10.0),
+                margin: UiRect::vertical(Val::Px(6.0)),
+                ..default()
+            })
+            .with_children(|row| {
+                for k in &game.party {
+                    row.spawn((
+                        Node {
+                            flex_direction: FlexDirection::Column,
+                            align_items: AlignItems::Center,
+                            padding: UiRect::all(Val::Px(8.0)),
+                            border: UiRect::all(Val::Px(1.5)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(0.10, 0.12, 0.20, 0.92)),
+                        BorderColor(Color::srgb(0.92, 0.76, 0.40)),
+                    ))
+                    .with_children(|card| {
+                        card.spawn((
+                            ImageNode::new(assets.portraits[k.species_id.min(5)].clone()),
+                            Node { width: Val::Px(52.0), height: Val::Px(52.0), ..default() },
+                        ));
+                        card.spawn((
+                            Text::new(format!("{} Lv.{}", k.species().name, k.level)),
+                            TextFont { font_size: 12.0, ..default() },
+                            TextColor(Color::WHITE),
+                        ));
+                    });
+                }
+            });
+
+            root.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(14.0), ..default() })
+                .with_children(|btns| {
+                    for (act, lbl, bg) in [
+                        (VictoryAction::ContinueExploring, "Continue Exploring Oakhaven Fen", Color::srgba(0.16, 0.36, 0.22, 0.95)),
+                        (VictoryAction::ReturnTitle, "Return to Title Screen", Color::srgba(0.18, 0.20, 0.30, 0.95)),
+                    ] {
+                        btns.spawn((
+                            act,
+                            Button,
+                            Node {
+                                padding: UiRect::axes(Val::Px(18.0), Val::Px(12.0)),
+                                border: UiRect::all(Val::Px(2.0)),
+                                ..default()
+                            },
+                            BackgroundColor(bg),
+                            BorderColor(Color::srgb(0.98, 0.82, 0.42)),
+                        ))
+                        .with_children(|b| {
+                            b.spawn((
+                                Text::new(lbl),
+                                TextFont { font_size: 14.0, ..default() },
+                                TextColor(Color::WHITE),
+                            ));
+                        });
+                    }
+                });
+        });
+}
+
+fn handle_victory_buttons(
+    mut q: Query<(&Interaction, &VictoryAction), Changed<Interaction>>,
+    mut next_state: ResMut<NextState<GameScreen>>,
+) {
+    for (interaction, act) in &mut q {
+        if *interaction == Interaction::Pressed {
+            match act {
+                VictoryAction::ContinueExploring => next_state.set(GameScreen::Overworld),
+                VictoryAction::ReturnTitle => next_state.set(GameScreen::Title),
+            }
         }
     }
 }
@@ -2653,5 +3678,47 @@ mod tests {
         assert!(is_blocked_world_pos(SHRINE_POS, &colliders));
         assert!(is_blocked_world_pos(CAMPFIRE_POS, &colliders));
         assert!(!is_blocked_world_pos(BOSS_ARCH_POS, &colliders)); // Center archway is walkable!
+    }
+
+    #[test]
+    fn party_switch_and_auto_switch_on_faint() {
+        let mut g = GameData::default();
+        g.party = vec![KindredInstance::new(0, 5), KindredInstance::new(1, 5)];
+        g.lead_idx = 0;
+        assert_eq!(g.alive_party_count(), 2);
+        assert_eq!(g.switch_to_next_healthy(), Some(1));
+        assert_eq!(g.lead_idx, 1);
+
+        // Faint index 1 -> auto-switch back to index 0
+        g.party[1].hp = 0;
+        assert_eq!(g.alive_party_count(), 1);
+        assert_eq!(g.switch_to_next_healthy(), Some(0));
+        assert_eq!(g.lead_idx, 0);
+
+        // Faint index 0 as well -> no healthy member left
+        g.party[0].hp = 0;
+        assert_eq!(g.alive_party_count(), 0);
+        assert_eq!(g.switch_to_next_healthy(), None);
+    }
+
+    #[test]
+    fn codex_and_save_data_sync() {
+        let mut g = GameData::default();
+        g.reset_new_journey(2);
+        assert_eq!(g.codex_count(), 1);
+        for sid in 0..8 {
+            g.mark_codex_bound(sid);
+        }
+        assert_eq!(g.codex_count(), 8);
+        g.bosses_defeated = 3;
+        g.battles_won = 11;
+
+        let saved = g.to_save_data();
+        let mut g2 = GameData::default();
+        g2.apply_save_data(saved);
+        assert_eq!(g2.codex_count(), 8);
+        assert_eq!(g2.bosses_defeated, 3);
+        assert_eq!(g2.battles_won, 11);
+        assert!(g2.victory_shown);
     }
 }
